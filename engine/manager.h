@@ -124,7 +124,8 @@ public:
   connect(use,&QPushButton::clicked,this,[this]{apply();});
   connect(folder,&QPushButton::clicked,this,[this]{QDesktopServices::openUrl(QUrl::fromLocalFile(dir.absolutePath()));});
   connect(add,&QPushButton::clicked,this,[this]{
-   auto files=QFileDialog::getOpenFileNames(this,"Instalar skins modernas",QDir::homePath(),"Winamp Modern (*.wal *.WAL)");
+   auto files=walkitOpenFiles(this,"Instalar skins modernas",QDir::homePath(),"Winamp Modern (*.wal *.WAL)");
+   if(files.isEmpty())return;
    QString selected;
    for(auto f:files){
     if(!WalInfo(f).valid){QMessageBox::warning(this,"Skin no válida","No se pudo leer skin.xml en "+f);continue;}

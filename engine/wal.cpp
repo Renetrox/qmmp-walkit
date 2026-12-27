@@ -24,6 +24,7 @@
 #include <qmmpui/qmmpuisettings.h>
 #include <qmmpui/uihelper.h>
 #include <qmmpui/configdialog.h>
+#include <qmmpui/filedialog.h>
 #include <qmmpui/playlisttrack.h>
 extern "C" {
 void *walkit_skin_open(const char*,size_t,const char*,const char*,size_t,const char*,size_t,const char*,char**);
@@ -520,9 +521,19 @@ static bool loadWal(QString file){
  }
  tick();return true;
 }
+// Use the file-dialog plugin selected in Qmmp preferences. Standalone previews
+// have no Qmmp UI session and keep their ordinary Qt file picker.
+static QString walkitOpenFile(QWidget *parent,const QString &caption,const QString &dir,const QString &filter){
+ return live?FileDialog::getOpenFileName(parent,caption,dir,filter)
+            :QFileDialog::getOpenFileName(parent,caption,dir,filter);
+}
+static QStringList walkitOpenFiles(QWidget *parent,const QString &caption,const QString &dir,const QString &filter){
+ return live?FileDialog::getOpenFileNames(parent,caption,dir,filter)
+            :QFileDialog::getOpenFileNames(parent,caption,dir,filter);
+}
 #include "manager.h"
 static void choose(){
- auto path=QFileDialog::getOpenFileName(nullptr,"Elegir skin moderna",QDir::homePath(),"Winamp Modern (*.wal *.WAL)");
+ auto path=walkitOpenFile(nullptr,"Elegir skin moderna",QDir::homePath(),"Winamp Modern (*.wal *.WAL)");
  if(!path.isEmpty())loadWal(path);
  if(!skin)qApp->quit();
 }
@@ -542,7 +553,7 @@ static void menu(){
  m.addAction("Añadir música…",[]{qm(23,0);});
  m.addAction("Preferencias de Qmmp…",preferences);
  m.addAction("Base Wasabi…",[]{
- auto path=QFileDialog::getOpenFileName(nullptr,"Base Wasabi",{},"ZIP (*.zip)");
+ auto path=walkitOpenFile(nullptr,"Base Wasabi",{},"ZIP (*.zip)");
  if(!path.isEmpty()){settings().setValue("wasabi",path);loadWal(settings().value("wal").toString());}
  });
  }
