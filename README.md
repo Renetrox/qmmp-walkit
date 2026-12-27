@@ -110,6 +110,20 @@ The last command must succeed (exit status 0). If Qmmp and its development
 files are already compatible, skip to step 3. Ensure the player you will run
 and the SDK reported by pkg-config come from the same Qmmp installation.
 
+**Known working SDK path:** On a Qmmp 2.3.1 installation under
+`/usr/lib/qmmp`, pkg-config may not find its SDK automatically. If
+`/usr/lib/qmmp/pkgconfig/qmmpui.pc` exists, run:
+
+```sh
+export PKG_CONFIG_PATH="/usr/lib/qmmp/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --modversion qmmpui
+pkg-config --atleast-version=2.3 qmmpui
+```
+
+This returned `2.3.1` in a confirmed build on MX Linux (x86_64).
+For other layouts, locate the actual `qmmpui.pc`; do not assume the
+example directory exists.
+
 The standard Debian 12 (Bookworm) package is
 [Qmmp 1.6.2](https://packages.debian.org/bookworm/qmmp), and Debian 13
 (Trixie) ships [Qmmp 2.2.4](https://packages.debian.org/trixie/qmmp).
@@ -209,18 +223,25 @@ Return to your working directory (outside the Qmmp source tree if you
 built it in step 2), then:
 
 ```sh
-git clone https://github.com/Renetrox/qmmp-walkit.git
-cd qmmp-walkit
-pkg-config --modversion qmmpui
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target walkit --parallel 2
+git clone https://github.com/Renetrox/qmmp-walkit.git &&
+cd qmmp-walkit &&
+pkg-config --atleast-version=2.3 qmmpui &&
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release &&
+cmake --build build --target walkit --parallel 2 &&
 DESTDIR="$PWD/build/stage" cmake --install build
 ```
 
 If pkg-config cannot find qmmpui, add the directory containing
 `qmmpui.pc` to `PKG_CONFIG_PATH` as shown above. CMake builds the locked
 Rust dev profile with per-package optimizations. Staging leaves the
-system installation untouched.
+system installation untouched. The chained commands stop at the first error,
+so a failed configure will not be followed by a build or install attempt.
+
+**Confirmed build:** Qmmp 2.3.1 SDK, Qt 6, GCC 12.2.0 on x86_64 MX Linux.
+The plugin linked successfully and staged to
+`build/stage/usr/lib/qmmp/plugins/Ui/libwalkit.so` after setting
+`PKG_CONFIG_PATH` as above. This confirms compilation and staging on that
+configuration; runtime checks are separate.
 
 ## Install on Linux
 
