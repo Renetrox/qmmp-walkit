@@ -275,10 +275,18 @@ public:
 };
 static QMap<unsigned,Pane*> panes;
 static QSet<unsigned> seen;
-extern "C" void place(unsigned id,int x,int y,int w,int h){
+extern "C" void place(unsigned id,int x,int y,int w,int h,bool fallback){
  seen.insert(id);
  auto &p=panes[id];
- if(!p)p=new Pane(id);
+ if(!p){
+  p=new Pane(id);
+  if(fallback){
+   p->setWindowFlags(Qt::Window|Qt::WindowTitleHint|Qt::WindowCloseButtonHint);
+   p->setAttribute(Qt::WA_TranslucentBackground,false);
+   p->setWindowTitle("Qmmp · Lista de reproducción");
+   p->setFixedSize(w,h);
+  }
+ }
  const QRect rect(origin+QPoint(x,y),QSize(w,h));
  if(p->geometry()!=rect)p->setGeometry(rect);
  if(!p->isVisible())p->show();
@@ -333,8 +341,30 @@ static void tick(){
   if(!suspended&&pending)delay=qMin(delay,qMax(1,period-int(sincePaint.elapsed())));
   if(timer->interval()!=delay)timer->setInterval(delay);
  }
- if(qEnvironmentVariableIsSet("WAL_TEST")&&++frames==10){event_in(skin,0,6,0,0,0);}
- if(qEnvironmentVariableIsSet("WAL_TEST")&&frames==35){qInfo()<<"Walkit test windows"<<panes.size();qApp->exit(panes.size()>=2?0:4);return;}
+ if(qEnvironmentVariableIsSet("WAL_TEST")){
+  ++frames;
+  if(frames==10 || frames==20 || frames==30 || frames==40 || frames==50 || frames==60){
+   Pane *pl=nullptr;
+   for(auto p:panes)if(p->isVisible()&&wal_playlist_window(skin,p->id))pl=p;
+   if(frames==10){
+    if(pl)pl->close();
+   }else{
+    bool expected=frames==30||frames==50;
+    if(bool(pl)!=expected||(pl&&pl->frame.isNull())){
+     qWarning()<<"Playlist state mismatch at frame"<<frames;
+     qApp->exit(4);return;
+    }
+    if(pl)qInfo()<<"Playlist pane"<<pl->id<<pl->frame.size()<<pl->windowTitle();
+    if(frames==60){
+     qInfo()<<"Walkit test windows"<<panes.size()<<"playlist cycle OK";
+     qApp->exit(0);return;
+    }
+    if(frames==50)pl->close();
+    else event_in(skin,0,frames==40?6:11,0,0,0);
+   }
+   sincePaint.invalidate();pending=true;
+  }
+ }
  if(!shot.isEmpty())for(auto p:panes)p->update();
  if(!shot.isEmpty()&&++frames==120){
  QRect box;
@@ -383,6 +413,8 @@ static bool loadWal(QString file){
  return false;
  }
  saveTheme();
+ // Window ids are local to a skin. A new id can require different decorations.
+ qDeleteAll(panes);panes.clear();
  walkit_skin_free(skin);skin=next;playlistPane=inputPane=0;
  if(live){
   themeKey="themes/"+QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());

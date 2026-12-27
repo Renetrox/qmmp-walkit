@@ -378,3 +378,61 @@ fn window_contents_returns_all_visible_slots_and_skin_color_reads_named_colors()
     );
     assert_eq!(rt.skin_color("does.not.exist"), None);
 }
+
+#[test]
+fn playlist_aliases_nested_maki_and_close() {
+    let mut rt = runtime(r#"
+        <container id="main"><layout id="normal" w="180" h="40">
+          <togglebutton id="switch" x="0" y="0" w="32" h="20" action="toggle" param="GUID:PL"/>
+        </layout></container>
+        <container id="custom" default_visible="0"><layout id="normal" w="240" h="160">
+          <group id="body" w="240" h="160"><WindowHolder hold="playlist" w="240" h="160"/></group>
+        </layout></container>"#);
+    rt.set_view_size(Some((800, 600)));
+    rt.load();
+    rt.ensure_layout();
+    let button = rt.objects.iter().position(|o| o.base.id == "switch").unwrap();
+    rt.systems.push(crate::maki::SystemObject {
+        group: None, param: String::new(), script_id: "test".into(), started: true,
+    });
+    let sys = Handle::System(rt.systems.len() - 1);
+    let guid = "GUID:{45F3F7C1-A6F3-4EE6-A15E-125E92FC3F8D}";
+    for name in ["pl", "playlist", "PLEdit", guid] {
+        rt.maki_call(sys, "showwindow", &[Value::str(name)]).unwrap();
+        assert_eq!(rt.playlist_window(), rt.window_of("custom"));
+        assert!(rt.button_is_active(button));
+        assert!(rt.named_window_visible("guid:playlist"));
+        rt.maki_call(sys, "hidenamedwindow", &[Value::str("pl")]).unwrap();
+        assert!(!rt.button_is_active(button));
+        assert_eq!(rt.windows().len(), 1);
+    }
+    rt.pointer_down(10, 10, 1);
+    rt.pointer_up(10, 10);
+    let id = rt.playlist_window().unwrap();
+    assert!(rt.close_window_by_id(id));
+    assert!(!rt.button_is_active(button));
+}
+
+#[test]
+fn playlist_dynamic_rebind_and_fallback() {
+    let main = r#"<container id="main"><layout id="normal" w="200" h="60"/></container>"#;
+    let mut rt = runtime_with_wasabi(main, true);
+    for _ in 0..2 {
+        rt.toggle_playlist();
+        let id = rt.playlist_window().unwrap();
+        assert!(!rt.is_playlist_fallback(id));
+        rt.close_window("playlist");
+        assert!(rt.playlist_window().is_none());
+    }
+    let mut rt = super::runtime_with(main, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.load();
+    rt.toggle_playlist();
+    let id = rt.playlist_window().unwrap();
+    assert!(rt.is_playlist_fallback(id));
+    rt.toggle_playlist();
+    assert!(rt.playlist_window().is_none());
+    rt.toggle_playlist();
+    assert_eq!(rt.playlist_window(), Some(id));
+}
+

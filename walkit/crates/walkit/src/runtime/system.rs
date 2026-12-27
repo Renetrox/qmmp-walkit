@@ -67,7 +67,10 @@ impl SkinRuntime {
             "getscriptgroup" => Value::of(self.systems[s].group.map(Handle::Gui)),
             "getparam" => str(self.systems[s].param.clone()),
             "getcontainer" => Value::of(
-                self.container(&arg(args, 0).as_string())
+                {
+                    let name = arg(args, 0).as_string();
+                    if Self::playlist_id(&name) { self.ensure_playlist() } else { self.container(&name) }
+                }
                     .map(Handle::Container),
             ),
             "getnumcontainers" => int(self.containers.iter().filter(|c| !c.closed).count() as i32),
@@ -489,7 +492,7 @@ impl SkinRuntime {
             "isnamedwindowvisible" => {
                 Value::Bool(self.named_window_visible(&arg(args, 0).as_string()))
             }
-            "showwindow" => {
+            "showwindow" | "shownamedwindow" => {
                 let id = arg(args, 0).as_string();
                 Value::of(self.show_window_by_id(&id))
             }
@@ -503,8 +506,20 @@ impl SkinRuntime {
                 };
                 if let Some(c) = container {
                     self.hide_window_container(c);
+                } else if arg(args, 0).as_object().is_none() {
+                    let name = arg(args, 0).as_string();
+                    if Self::playlist_id(&name) { self.hide_named_window(&name); }
                 }
                 Value::Null
+            }
+            "togglewindow" | "togglenamedwindow" => {
+                let id = arg(args, 0).as_string();
+                if self.named_window_visible(&id) {
+                    self.hide_named_window(&id);
+                    Value::Null
+                } else {
+                    Value::of(self.show_window_by_id(&id))
+                }
             }
             "hidenamedwindow" => {
                 let id = arg(args, 0).as_string();
@@ -560,6 +575,7 @@ impl SkinRuntime {
         let bare = id.to_lowercase();
         let bare = bare.strip_prefix("guid:").unwrap_or(&bare).to_string();
         let kind = Self::window_kind(&bare);
+        if Self::playlist_id(id) { return self.playlist_window().is_some(); }
         if kind == "avs" && self.vis_rect().is_some() {
             return true;
         }
@@ -633,6 +649,12 @@ impl SkinRuntime {
             if host_owned {
                 return None;
             }
+        }
+        if Self::playlist_id(id) {
+            let c = self.ensure_playlist()?;
+            self.open_container(c);
+            self.ensure_layout();
+            return self.containers[c].current.map(Handle::Gui);
         }
         let c = self.toggle_target(&bare).or_else(|| {
             let template = self.dynamic_template_for_toggle(&bare, id)?;

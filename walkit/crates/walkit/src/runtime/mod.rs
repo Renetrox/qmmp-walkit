@@ -34,6 +34,7 @@ mod tree;
 mod vis;
 mod vm;
 mod windows;
+mod playlist;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -81,9 +82,10 @@ const DEFAULT_ASCENT: f32 = 0.8;
 const DEFAULT_DESCENT: f32 = 0.2;
 
 /// Winamp's GUID aliases, and the short names the host knows windows by.
-pub(crate) const TOGGLE_GUIDS: [(&str, &str); 7] = [
+pub(crate) const TOGGLE_GUIDS: [(&str, &str); 8] = [
     ("pl", PLAYLIST_GUID),
     ("playlist", PLAYLIST_GUID),
+    ("pledit", PLAYLIST_GUID),
     ("ml", LIBRARY_GUID),
     ("musiclibrary", LIBRARY_GUID),
     ("library", LIBRARY_GUID),
@@ -243,6 +245,9 @@ pub struct SkinRuntime {
     pub(crate) containers: Vec<Container>,
     /// Windows a skin button opened, in the order they opened.
     opened: Vec<ContainerId>,
+    playlist_windows: Vec<ContainerId>,
+    playlist_fallback: Option<ContainerId>,
+    building_playlist: bool,
     windows_now: Vec<ObjId>,
     windows_at: i64,
     window_ids_now: Vec<WindowId>,
@@ -475,6 +480,9 @@ impl SkinRuntime {
             objects: Vec::new(),
             containers: Vec::new(),
             opened: Vec::new(),
+            playlist_windows: Vec::new(),
+            playlist_fallback: None,
+            building_playlist: false,
             windows_now: Vec::new(),
             windows_at: -1,
             window_ids_now: Vec::new(),

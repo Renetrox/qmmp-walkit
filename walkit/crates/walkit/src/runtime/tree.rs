@@ -205,6 +205,9 @@ impl SkinRuntime {
 
     /// The window a TOGGLE names: a container id, a GUID alias such as "pl", or a component GUID.
     pub(crate) fn toggle_target(&self, id: &str) -> Option<ContainerId> {
+        if Self::playlist_id(id) {
+            return self.playlist_target();
+        }
         let guid = toggle_guid(id)
             .map(|g| g.to_string())
             .unwrap_or_else(|| id.trim_matches(['{', '}']).to_string());
@@ -238,14 +241,14 @@ impl SkinRuntime {
     /// Whether a component, a window holder or a container with the attributes `attrs` shows
     /// the component `guid`, named by its `hold`, `param` or `component` attribute: by GUID or its alias.
     pub(crate) fn holds(attrs: &[(String, String)], guid: &str) -> bool {
-        ["hold", "param", "component"].iter().any(|k| {
+        ["hold", "param", "component", "guid"].iter().any(|k| {
             attrs
                 .iter()
                 .find(|(key, _)| key == k)
                 .is_some_and(|(_, v)| {
                     v.split(';').any(|p| {
                         let id = p.trim().to_lowercase();
-                        let id = id.trim_start_matches("guid:").trim_matches(['{', '}']);
+                        let id = id.trim_start_matches("guid:").trim().trim_matches(['{', '}']).trim();
                         id == guid || toggle_guid(id) == Some(guid)
                     })
                 })

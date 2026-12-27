@@ -1483,6 +1483,10 @@ impl SkinRuntime {
                 let v = (self.player.volume() - 10).max(0);
                 self.player.set_volume(v);
             }
+            "PLAYLIST" | "PL" | "PLEDIT" if param.is_none_or(|p| p.is_empty() || Self::playlist_id(p)) => {
+                self.toggle_playlist();
+            }
+            "TOGGLE" if param.is_some_and(Self::playlist_id) => self.toggle_playlist(),
             "TOGGLE" => {
                 let Some(param) = param else { return };
                 let id = param.to_lowercase();
@@ -1642,6 +1646,8 @@ impl SkinRuntime {
     /// Whether the window or switch a button's action names is on, for its active image.
     pub(crate) fn action_state(&mut self, action: Option<&str>, param: Option<&str>) -> bool {
         match action.map(|a| a.to_uppercase()).as_deref() {
+            Some("PLAYLIST" | "PL" | "PLEDIT") if param.is_none_or(|p| p.is_empty() || Self::playlist_id(p)) => self.playlist_window().is_some(),
+            Some("TOGGLE") if param.is_some_and(Self::playlist_id) => self.playlist_window().is_some(),
             Some("TOGGLE") => {
                 let Some(param) = param else { return false };
                 let id = param.to_lowercase();

@@ -496,7 +496,7 @@ extern "C" {
     fn audio_frame(kind: i32, dst: *mut f32, count: i32) -> i32;
     fn qm(k: i32, v: i32) -> i32;
     fn caption(i: i32) -> *const c_char;
-    fn place(id: u32, x: i32, y: i32, w: i32, h: i32);
+    fn place(id: u32, x: i32, y: i32, w: i32, h: i32, fallback: bool);
     fn surface_pixels(id: u32, w: i32, h: i32) -> *mut u32;
     fn present(id: u32, x: i32, y: i32, w: i32, h: i32);
 }
@@ -680,7 +680,7 @@ pub unsafe extern "C" fn paint_all(s: *mut WalkitSkin) {
         for id in ids {
             let r = s.runtime.window_rect(id);
             if (1..=4096).contains(&r.width) && (1..=4096).contains(&r.height) {
-                place(id.0, r.left, r.top, r.width, r.height);
+                place(id.0, r.left, r.top, r.width, r.height, s.runtime.is_playlist_fallback(id));
             } else {
                 s.retained.remove(&id);
             }
@@ -726,6 +726,11 @@ pub unsafe extern "C" fn event_in(s: *mut WalkitSkin, id: u32, k: i32, x: i32, y
         match k {
             8 => rt.set_pointer_modifiers(x != 0, y != 0),
             9 => rt.show_playlist_row(n),
+            11 => {
+                if !rt.activate_playlist_button() {
+                    eprintln!("Walkit: no visible playlist button");
+                }
+            }
             10 => {
                 if !rt.scroll_in(id, x, y, n) {
                     return;
@@ -738,7 +743,7 @@ pub unsafe extern "C" fn event_in(s: *mut WalkitSkin, id: u32, k: i32, x: i32, y
             4 => rt.pointer_leave(),
             5 => rt.double_tap_in(id, x, y, n),
             6 => {
-                rt.open_window("pledit");
+                rt.toggle_playlist();
             }
             7 => {
                 rt.close_window_by_id(id);
@@ -772,10 +777,7 @@ pub unsafe extern "C" fn wal_changed_theme(s: *mut WalkitSkin) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn wal_playlist_window(s: *mut WalkitSkin, id: u32) -> bool {
     with_skin(s, false, |s| {
-        s.runtime
-            .window_info(walkit::host::WindowId(id))
-            .container
-            .eq_ignore_ascii_case("pledit")
+        s.runtime.playlist_window() == Some(walkit::host::WindowId(id))
     })
 }
 #[no_mangle]

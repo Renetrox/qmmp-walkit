@@ -90,7 +90,7 @@ impl SkinRuntime {
         Some(match name {
             "show" => {
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
-                    if self.containers[c].dynamic {
+                    if self.containers[c].dynamic || self.playlist_windows.contains(&c) {
                         if self.containers[c].current != Some(o) {
                             let id = self.objects[o].base.id.clone();
                             self.switch_to(c, &id);
@@ -105,7 +105,7 @@ impl SkinRuntime {
             }
             "hide" => {
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
-                    if self.containers[c].dynamic {
+                    if self.containers[c].dynamic || self.playlist_windows.contains(&c) {
                         self.show_container(c, false);
                         return Some(Value::Null);
                     }
@@ -115,7 +115,7 @@ impl SkinRuntime {
             }
             "isvisible" => {
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
-                    if self.containers[c].dynamic {
+                    if self.containers[c].dynamic || self.playlist_windows.contains(&c) {
                         let shown = !self.containers[c].closed
                             && self.is_open(c)
                             && self.containers[c].current == Some(o)
@@ -555,7 +555,14 @@ impl SkinRuntime {
             "sendaction" => {
                 let mut a: Vec<Value> = (0..6).map(|i| arg(args, i)).collect();
                 a.push(Value::Obj(Handle::Gui(o)));
+                let toggle = a[0].as_string().eq_ignore_ascii_case("toggle")
+                    && Self::playlist_id(&a[1].as_string());
+                let before = toggle.then(|| self.playlist_window());
                 self.dispatch(Handle::Gui(o), "onaction", &a);
+                // Let the script handle the action first, without toggling it back.
+                if toggle && before == Some(self.playlist_window()) {
+                    self.toggle_playlist();
+                }
                 Value::Int(1)
             }
             "istransparencysafe" | "islayoutanimationsafe" => Value::Bool(true),

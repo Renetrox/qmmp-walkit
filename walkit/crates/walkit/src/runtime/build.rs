@@ -173,6 +173,14 @@ impl SkinRuntime {
                 self.dispatch(crate::maki::Handle::Gui(l), "onstartup", &[]);
             }
         }
+        // Startup scripts may have attached a content group to a standard frame.
+        for c in 0..self.containers.len() {
+            if !self.containers[c].closed && !self.playlist_windows.contains(&c)
+                && !self.containers[c].attr("dynamic").is_some_and(crate::gui::to_bool)
+            {
+                self.index_playlist(c);
+            }
+        }
         // a bucket's script picks its first entry from here (Winamp Modern's options menu)
         self.start_buckets();
         // the layouts on screen hear that they are, once every script runs
@@ -516,7 +524,7 @@ impl SkinRuntime {
         }
     }
 
-    fn build_container(&mut self, node: &Rc<XmlNode>) {
+    pub(super) fn build_container(&mut self, node: &Rc<XmlNode>) {
         let Some(id) = node.get("id").map(|s| s.to_lowercase()) else {
             return;
         };
@@ -548,6 +556,9 @@ impl SkinRuntime {
             .copied()
             .find(|l| self.objects[*l].base.id == "normal")
             .or(layouts.first().copied());
+        if !node.get("dynamic").is_some_and(crate::gui::to_bool) {
+            self.index_playlist(c);
+        }
         // a new main window, for what is worked out from the windows
         self.change_count += 1;
     }
@@ -1100,7 +1111,9 @@ impl SkinRuntime {
             let Some(node) = self.dynamic_container_defs.get(key) else {
                 continue;
             };
-            if !guid.is_empty() && Self::holds(&node.attrs, &guid) {
+            if !guid.is_empty() && (Self::holds(&node.attrs, &guid)
+                || (guid == PLAYLIST_GUID && (Self::playlist_id(key)
+                    || Self::template_has_playlist(node)))) {
                 return Some(node.clone());
             }
         }
@@ -1111,10 +1124,10 @@ impl SkinRuntime {
             }
         }
         // 3. Any other hold="@all@" template (prefer non-modal/non-static first)
-        let holds_all = |node: &XmlNode| {
-            node.get("hold")
-                .is_some_and(|v| v.split(';').any(|p| p.trim().eq_ignore_ascii_case("@all@")))
-        };
+        fn holds_all(node: &XmlNode) -> bool {
+            SkinRuntime::holds(&node.attrs, "@all@")
+                || node.children.iter().any(|child| holds_all(child))
+        }
         for key in self.dynamic_container_order.iter().rev() {
             if key == "modal" || key == "static" {
                 continue;
@@ -1218,6 +1231,7 @@ impl SkinRuntime {
             .copied()
             .find(|l| self.objects[*l].base.id == "normal")
             .or(layouts.first().copied());
+        self.index_playlist(c);
         self.fit_viewport(c);
         self.change_count += 1;
         self.relayout();
@@ -1229,18 +1243,30 @@ impl SkinRuntime {
                 }
             }
         }
+        if !self.containers[c].closed && !self.playlist_windows.contains(&c) {
+            self.index_playlist(c);
+        }
         Some(c)
     }
 
     /// Replaces `hold="@all@"` / `param="@all@"` on windowholders inside `root` with `component`.
-    fn bind_all_holders(&mut self, root: ObjId, component: &str) {
+    pub(super) fn bind_all_holders(&mut self, root: ObjId, component: &str) {
         let mut stack = vec![root];
         while let Some(o) = stack.pop() {
             if super::HOLDER_TAGS.contains(&self.objects[o].base.tag.as_str()) {
                 for (k, v) in &mut self.objects[o].base.attrs {
-                    if (k == "hold" || k == "param") && v.trim().eq_ignore_ascii_case("@all@") {
+                    if matches!(k.as_str(), "hold" | "param" | "component" | "guid")
+                        && v.split(';').any(|p| p.trim().eq_ignore_ascii_case("@all@")) {
                         *v = component.to_string();
                     }
+                }
+                // The generic holder was built as a group before its component was known.
+                if Self::playlist_id(component)
+                    && Self::holds(&self.objects[o].base.attrs, PLAYLIST_GUID)
+                    && self.objects[o].children().is_empty()
+                    && matches!(self.objects[o].kind, Kind::Group)
+                {
+                    self.objects[o].kind = Kind::PlaylistView(PlaylistData::default());
                 }
             }
             stack.extend(self.objects[o].children().iter().copied());
@@ -1250,6 +1276,9 @@ impl SkinRuntime {
     /// Creates a dynamic container for `wanted` (template id, GUID alias, or component GUID),
     /// as `System.newDynamicContainer` does.
     pub(crate) fn new_dynamic_container(&mut self, wanted: &str) -> Option<ContainerId> {
+        if Self::playlist_id(wanted) {
+            return self.ensure_playlist();
+        }
         let lower = wanted.trim().to_lowercase();
         if let Some(template) = self.dynamic_container_defs.get(&lower).cloned() {
             return self.instantiate_dynamic_container(&template, None, None);

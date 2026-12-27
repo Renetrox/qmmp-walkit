@@ -56,6 +56,10 @@ impl SkinRuntime {
                 .and_then(|v| v.get(state as usize).copied())
                 .unwrap_or(state)
         };
+        if self.playlist_button(o) {
+            let open = self.playlist_window().is_some();
+            return (0..states).find(|s| (value_of(*s) != 0) == open).unwrap_or(0);
+        }
         if let Some(attrib) = cfg_attrib {
             let v = self.config_value(&attrib);
             return (0..states).find(|s| value_of(*s) == v).unwrap_or(0);
@@ -83,8 +87,36 @@ impl SkinRuntime {
         }
     }
 
+    fn playlist_button(&self, o: ObjId) -> bool {
+        let b = self.button(o);
+        let Some(action) = b.action.as_deref() else { return false };
+        let param = b.param.as_deref();
+        if action.eq_ignore_ascii_case("toggle") {
+            param.is_some_and(Self::playlist_id)
+        } else {
+            ["playlist", "pl", "pledit"].iter().any(|s| action.eq_ignore_ascii_case(s))
+                && param.is_none_or(|p| p.is_empty() || Self::playlist_id(p))
+        }
+    }
+
+    /// Activate a visible skin control through the same callbacks as a pointer click.
+    pub fn activate_playlist_button(&mut self) -> bool {
+        self.ensure_layout();
+        for o in 0..self.objects.len() {
+            if matches!(self.objects[o].kind, Kind::Button(_))
+                && !self.objects[o].base.ghost && self.playlist_button(o)
+                && self.touchable(o, false) && self.shows(o)
+            {
+                self.button_click(o);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the thing this button toggles is on: an open window, a player switch.
     pub(crate) fn button_is_active(&mut self, o: ObjId) -> bool {
+        if self.playlist_button(o) { return self.playlist_window().is_some(); }
         let b = self.button(o);
         match &b.kind {
             ButtonKind::Toggle {
@@ -127,7 +159,7 @@ impl SkinRuntime {
             .action
             .as_deref()
             .is_some_and(|a| a.eq_ignore_ascii_case("TOGGLE"));
-        if !follows_host {
+        if !follows_host && !self.playlist_button(o) {
             return false;
         }
         let Some(was) = self.button(o).drawn_state else {

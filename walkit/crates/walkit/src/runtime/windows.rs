@@ -166,7 +166,7 @@ impl SkinRuntime {
 
     /// The window container `container` shows now, or `None` when the skin has no such container.
     pub fn window_of(&self, container: &str) -> Option<WindowId> {
-        self.container(container)
+        self.toggle_target(container)
             .and_then(|c| self.containers[c].current)
             .map(|l| self.window_id_of(l))
     }
@@ -268,7 +268,12 @@ impl SkinRuntime {
 
     /// Opens the window of `container` in the stack; false when the skin has no such container.
     pub fn open_window(&mut self, container: &str) -> bool {
-        match self.container(container) {
+        let target = if Self::playlist_id(container) {
+            self.ensure_playlist()
+        } else {
+            self.container(container)
+        };
+        match target {
             Some(c) => {
                 self.open_container(c);
                 true
@@ -279,7 +284,7 @@ impl SkinRuntime {
 
     /// Closes the window of `container`; false when the skin has no such container.
     pub fn close_window(&mut self, container: &str) -> bool {
-        match self.container(container) {
+        match self.toggle_target(container) {
             Some(c) => {
                 self.close_container(c);
                 true
@@ -702,7 +707,7 @@ impl SkinRuntime {
     /// Whether a skin window is open: on a phone (a view size), when it is in the stack,
     /// whatever the group's visibility says; without one, as the window itself says.
     pub(crate) fn is_open(&self, c: ContainerId) -> bool {
-        if self.view_size.is_none() {
+        if self.view_size.is_none() && !self.playlist_windows.contains(&c) {
             self.containers[c].visible
         } else {
             Some(c) == self.main_container() || self.opened.contains(&c)
@@ -713,6 +718,11 @@ impl SkinRuntime {
         if self.containers[c].closed || Some(c) == self.main_container() || self.opened.contains(&c)
         {
             return;
+        }
+        if self.playlist_windows.contains(&c) {
+            if let Some(l) = self.containers[c].current {
+                self.show_object(l);
+            }
         }
         // a classic equalizer opens above a classic playlist, as Winamp stacks them, so the
         // playlist stays last, where it stretches down to fill the view
@@ -802,6 +812,7 @@ impl SkinRuntime {
     }
 
     fn mark_dynamic_closed(&mut self, c: ContainerId) {
+        self.playlist_windows.retain(|&id| id != c);
         self.containers[c].closed = true;
         let layouts = self.containers[c].layouts.clone();
         for l in layouts {
@@ -914,7 +925,7 @@ impl SkinRuntime {
         let classic = self.is_classic_window(l, crate::classic::ClassicWindow::Playlist)
             || self.is_classic_window(l, crate::classic::ClassicWindow::PlaylistShade);
         let modern = self
-            .container("pledit")
+            .playlist_target()
             .and_then(|c| self.containers[c].current)
             == Some(l);
         (classic || modern).then_some(crate::host::FocusedPart::Playlist)
@@ -949,7 +960,7 @@ impl SkinRuntime {
         if self.containers[c].closed || (!show && !self.containers[c].can_close()) {
             return;
         }
-        if self.view_size.is_none() && !self.containers[c].dynamic {
+        if self.view_size.is_none() && !self.containers[c].dynamic && !self.playlist_windows.contains(&c) {
             if show {
                 self.container_show(c);
             } else {
