@@ -11,7 +11,13 @@
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QMouseEvent>
+#include <QImage>
+#include <QDebug>
+#include <cstdint>
+#include <cstring>
 #include <qmmp/soundcore.h>
+#include <qmmp/trackinfo.h>
+#include <qmmp/metadatamanager.h>
 #include <qmmp/visual.h>
 #include <qmmpui/uifactory.h>
 #include <qmmpui/mediaplayer.h>
@@ -60,6 +66,78 @@ extern "C" const char* caption(int i){
  auto l=list();
  if(i<0)i=l->currentIndex();
  if(i>=0 && i<l->trackCount() && l->track(i))data=l->track(i)->formattedTitle(0).toUtf8();
+ }
+ return data.constData();
+}
+// The engine polls AlbumArt while ticking/drawing. Ask Qmmp only on a
+// change of the playing source, and keep a bounded ARGB32 snapshot.
+static constexpr int maxCoverSide=512;
+static QString coverPath;
+static QImage coverImage;
+static std::uint64_t coverRevision=0;
+static void clearCover(){
+ if(coverPath.isEmpty()&&coverImage.isNull())return;
+ coverPath.clear();
+ coverImage=QImage();
+ ++coverRevision;
+ if(qEnvironmentVariableIsSet("WAL_COVER_AUDIT"))
+  qInfo()<<"Walkit cover revision"<<coverRevision<<"cleared";
+}
+static SoundCore *playingCore(){
+ auto *core=live?SoundCore::instance():nullptr;
+ if(!core||(core->state()!=Qmmp::Playing&&core->state()!=Qmmp::Paused))return nullptr;
+ return core;
+}
+static void refreshCover(){
+ auto *core=playingCore();
+ if(!core){clearCover();return;}
+ auto path=core->trackInfo().path();
+ if(path.isEmpty())path=core->path();
+ if(path==coverPath)return;
+ // Missing covers are cached as well, so a skin cannot trigger a repeated
+ // media-file or directory lookup while drawing the fallback artwork.
+ coverPath=path;
+ coverImage=QImage();
+ ++coverRevision;
+ if(!path.isEmpty()){
+  if(auto *manager=MetaDataManager::instance()){
+   auto image=manager->getCover(path);
+   if(!image.isNull()){
+    if(image.width()>maxCoverSide||image.height()>maxCoverSide)
+     image=image.scaled(maxCoverSide,maxCoverSide,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+    coverImage=image.convertToFormat(QImage::Format_ARGB32);
+   }
+  }
+ }
+ if(qEnvironmentVariableIsSet("WAL_COVER_AUDIT"))
+  qInfo()<<"Walkit cover revision"<<coverRevision<<coverImage.size();
+}
+// Called synchronously on the UI thread. Only dimensions and a generation
+// cross the boundary every tick; pixels are copied on generation changes.
+extern "C" std::uint64_t wal_cover_info(int *w,int *h){
+ refreshCover();
+ *w=coverImage.width();*h=coverImage.height();
+ return coverRevision;
+}
+extern "C" bool wal_cover_copy(std::uint64_t revision,std::uint32_t *dst,size_t count){
+ if(revision!=coverRevision||!dst||coverImage.isNull())return false;
+ const auto w=coverImage.width(),h=coverImage.height();
+ if(count!=size_t(w)*size_t(h))return false;
+ for(int y=0;y<h;++y)
+  std::memcpy(dst+size_t(y)*size_t(w),coverImage.constScanLine(y),size_t(w)*sizeof(std::uint32_t));
+ return true;
+}
+extern "C" const char* wal_track_tag(int key){
+ static QByteArray data;
+ data.clear();
+ if(auto *core=playingCore()){
+  // Keep the bridge's ordinal mapping separate from Qmmp's enum ABI.
+  static constexpr Qmmp::MetaData fields[]={
+   Qmmp::TITLE,Qmmp::ARTIST,Qmmp::ALBUMARTIST,Qmmp::ALBUM,Qmmp::COMMENT,
+   Qmmp::GENRE,Qmmp::COMPOSER,Qmmp::YEAR,Qmmp::TRACK,Qmmp::DISCNUMBER
+  };
+  if(key>=0&&key<int(sizeof(fields)/sizeof(fields[0])))
+   data=core->metaData(fields[key]).toUtf8();
  }
  return data.constData();
 }
@@ -489,7 +567,7 @@ public:
  if(file.isEmpty()||!QFileInfo::exists(file)||!loadWal(file))firstSkin();
  });
  }
- ~Session(){saveTheme();timer->stop();timer=nullptr;delete meter;meter=nullptr;qDeleteAll(panes);panes.clear();walkit_skin_free(skin);skin=nullptr;}
+ ~Session(){saveTheme();timer->stop();timer=nullptr;delete meter;meter=nullptr;qDeleteAll(panes);panes.clear();walkit_skin_free(skin);skin=nullptr;clearCover();}
 };
 class Factory:public QObject,public UiFactory{
  Q_OBJECT

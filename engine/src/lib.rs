@@ -7,6 +7,7 @@ mod host;
 mod render;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr, CString};
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use walkit::files::{self, LayeredFiles, MemoryFiles, SkinFiles};
 use walkit::host::{Clock, SkinSetup};
-use walkit::player::{Player, Status, Track};
+use walkit::player::{AlbumArt, Player, Status, Track};
 use walkit::SkinRuntime;
 
 use host::{Assets, Host};
@@ -84,7 +85,7 @@ impl WalkitSkin {
         };
         let start = Instant::now();
         let clock: Clock = Rc::new(move || start.elapsed().as_millis() as i64);
-        let player = Qmmp;
+        let player = Qmmp::default();
         // the folder name scripts know the skin by
         let name = Path::new(file_name)
             .file_stem()
@@ -496,6 +497,9 @@ extern "C" {
     fn audio_frame(kind: i32, dst: *mut f32, count: i32) -> i32;
     fn qm(k: i32, v: i32) -> i32;
     fn caption(i: i32) -> *const c_char;
+    fn wal_cover_info(w: *mut i32, h: *mut i32) -> u64;
+    fn wal_cover_copy(revision: u64, dst: *mut u32, count: usize) -> bool;
+    fn wal_track_tag(key: i32) -> *const c_char;
     fn place(id: u32, x: i32, y: i32, w: i32, h: i32, fallback: bool);
     fn surface_pixels(id: u32, w: i32, h: i32) -> *mut u32;
     fn present(id: u32, x: i32, y: i32, w: i32, h: i32);
@@ -511,7 +515,76 @@ fn send(k: i32, v: i32) {
 fn label(i: i32) -> String {
     unsafe { string(caption(i)) }
 }
-struct Qmmp;
+/// Keep the Rust image (and its Rc identity) until Qt publishes a new
+/// snapshot. Skin ticks and drawing then return cheap clones.
+#[derive(Default)]
+struct CoverCache {
+    revision: Option<u64>,
+    art: Option<AlbumArt>,
+}
+
+impl CoverCache {
+    fn update(
+        &mut self,
+        revision: u64,
+        w: i32,
+        h: i32,
+        copy: impl FnOnce(&mut [u32]) -> bool,
+    ) -> Option<AlbumArt> {
+        if self.revision != Some(revision) {
+            self.revision = Some(revision);
+            self.art = None;
+            if (1..=512).contains(&w) && (1..=512).contains(&h) {
+                let mut pixels = vec![0; w as usize * h as usize];
+                if copy(&mut pixels) {
+                    self.art = Some(AlbumArt {
+                        w,
+                        h,
+                        argb: Rc::from(pixels),
+                    });
+                }
+            }
+        }
+        self.art.clone()
+    }
+}
+
+#[derive(Default)]
+struct Qmmp {
+    cover: RefCell<CoverCache>,
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_revision_reuses_pixels_and_missing_cover_clears_old_art() {
+        let mut cache = CoverCache::default();
+        let first = cache.update(1, 2, 1, |pixels| {
+            pixels.copy_from_slice(&[0xff112233, 0xff445566]);
+            true
+        }).unwrap();
+        let same = cache.update(1, 2, 1, |_| panic!("unchanged image copied")).unwrap();
+        assert!(Rc::ptr_eq(&first.argb, &same.argb));
+        let next = cache.update(2, 1, 1, |pixels| {
+            pixels[0] = 0xffabcdef;
+            true
+        }).unwrap();
+        assert_eq!(&*next.argb, &[0xffabcdef]);
+        assert!(cache.update(3, 0, 0, |_| panic!("empty image copied")).is_none());
+        assert!(cache.update(3, 0, 0, |_| panic!("missing image copied again")).is_none());
+    }
+
+    #[test]
+    fn invalid_dimensions_or_failed_copy_do_not_reuse_stale_art() {
+        let mut cache = CoverCache::default();
+        assert!(cache.update(1, 1, 1, |_| true).is_some());
+        assert!(cache.update(2, 513, 1, |_| panic!("oversized image copied")).is_none());
+        assert!(cache.update(3, 1, 1, |_| false).is_none());
+        assert!(cache.update(4, 1, -1, |_| panic!("negative image copied")).is_none());
+    }
+}
 fn samples(kind: i32, count: usize) -> Vec<f32> {
     let mut data = vec![0.0; count];
     let n = unsafe { audio_frame(kind, data.as_mut_ptr(), count as i32) };
@@ -534,6 +607,35 @@ impl Player for Qmmp {
     }
     fn title(&self) -> String {
         label(-1)
+    }
+    fn tags(&self) -> BTreeMap<String, String> {
+        let fields = [
+            "title", "artist", "albumartist", "album", "comment",
+            "genre", "composer", "year", "track", "discnumber",
+        ];
+        let mut tags = BTreeMap::new();
+        for (key, field) in fields.iter().enumerate() {
+            let value = unsafe { string(wal_track_tag(key as i32)) };
+            if !value.is_empty() {
+                tags.insert((*field).to_string(), value);
+            }
+        }
+        for (alias, field) in [
+            ("album artist", "albumartist"), ("tracknumber", "track"),
+            ("disc", "discnumber"), ("date", "year"),
+        ] {
+            if let Some(value) = tags.get(field).cloned() {
+                tags.insert(alias.to_string(), value);
+            }
+        }
+        tags
+    }
+    fn album_art(&self) -> Option<AlbumArt> {
+        let (mut w, mut h) = (0, 0);
+        let revision = unsafe { wal_cover_info(&mut w, &mut h) };
+        self.cover.borrow_mut().update(revision, w, h, |pixels| {
+            unsafe { wal_cover_copy(revision, pixels.as_mut_ptr(), pixels.len()) }
+        })
     }
     fn bitrate_kbps(&self) -> i32 {
         get(3)
