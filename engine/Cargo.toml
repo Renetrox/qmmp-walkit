@@ -1,0 +1,35 @@
+[package]
+name = "qmmp-wal"
+description = "Walkit modern WAL interface for Qmmp 2 and Qt 6"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+# its own workspace: the example builds on its own, outside the repository's crates
+[workspace]
+exclude = ["../walkit"]
+
+[lib]
+crate-type = ["staticlib","rlib"]
+
+[dependencies]
+walkit = { path = "../walkit/crates/walkit", features = ["truetype"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "gif", "jpeg"] }
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+# a panic in the engine unwinds to the C boundary, where the app reports it as the skin's failure
+panic = "unwind"
+
+[profile.dev.package.qmmp-wal]
+opt-level = 3
+debug = false
+
+# The UI plugin is shipped by the desktop launcher from the dev profile.
+# Walkit's debug cross-check redraws each incremental layout a second time.
+[profile.dev.package.walkit]
+opt-level = 2
+debug-assertions = false
+debug = false

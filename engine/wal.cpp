@@ -1,0 +1,502 @@
+#include <QInputDialog>
+#include <qmmp/qmmp.h>
+#include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <QApplication>
+#include <QMenu>
+#include <QTimer>
+#include <QPainter>
+#include <QScreen>
+#include <QSettings>
+#include <QMessageBox>
+#include <QFileDialog>
+#include <QMouseEvent>
+#include <qmmp/soundcore.h>
+#include <qmmp/visual.h>
+#include <qmmpui/uifactory.h>
+#include <qmmpui/mediaplayer.h>
+#include <qmmpui/qmmpuisettings.h>
+#include <qmmpui/uihelper.h>
+#include <qmmpui/configdialog.h>
+#include <qmmpui/playlisttrack.h>
+extern "C" {
+void *walkit_skin_open(const char*,size_t,const char*,const char*,size_t,const char*,size_t,const char*,char**);
+void walkit_skin_free(void*);
+void wal_select_theme(void*,const char*);
+char *wal_changed_theme(void*);
+void walkit_string_free(char*);
+bool walkit_skin_tick(void*);
+int walkit_delay(void*);
+void walkit_skin_set_view(void*,int,int);
+void paint_all(void*);
+bool wal_playlist_window(void*,unsigned);
+void wal_sync_rows(void*,const int*,size_t);
+void event_in(void*,unsigned,int,int,int,int);
+}
+static bool live=false;
+static QString shot;
+static void *skin=nullptr;
+static int seq=0;
+static QTimer *timer=nullptr;
+static QPoint origin;
+static int fps=0;
+static bool pending=false;
+static QElapsedTimer sincePaint;
+static void wake(){
+ if(timer && timer->isActive() && timer->remainingTime()>1)timer->start(1);
+}
+static QSettings &settings(){static QSettings prefs("Qmmp","Walkit");return prefs;}
+static void choose();
+static void preferences();
+static void menu();
+static PlayListModel* list(){
+ auto m=PlayListManager::instance();
+ return m?m->currentPlayList():nullptr;
+}
+extern "C" const char* caption(int i){
+ static QByteArray data;
+ data.clear();
+ if(live && list()){
+ auto l=list();
+ if(i<0)i=l->currentIndex();
+ if(i>=0 && i<l->trackCount() && l->track(i))data=l->track(i)->formattedTitle(0).toUtf8();
+ }
+ return data.constData();
+}
+#include "meter.h"
+static Meter *meter=nullptr;
+// Only called synchronously on the Qt thread. Rust copies the snapshot.
+extern "C" int audio_frame(int kind,float *dst,int count){
+ if(!meter)return 0;
+ if(kind!=0){meter->sample();if(!meter->available())return 0;}
+ if(kind==0 && count==int(meter->spectrum.size()) && meter->transform()){
+  std::copy(meter->spectrum.begin(),meter->spectrum.end(),dst);return count;
+ }
+ if(kind==1 && count==int(meter->wave.size())){
+  std::copy(meter->wave.begin(),meter->wave.end(),dst);return count;
+ }
+ if(kind==2)return meter->vu[0]|(meter->vu[1]<<8);
+ return 0;
+}
+static void presets(){
+ auto *core=SoundCore::instance();
+ if(!live||!core)return;
+ QSettings file(Qmmp::configDir()+"/eq.preset",QSettings::IniFormat);
+ file.sync();
+ QMenu menu;
+ const auto current=core->eqSettings();
+ auto add=[&](QString name,EqSettings eq){
+  bool same=current.bands()==eq.bands()&&current.preamp()==eq.preamp();
+  for(int i=0;same&&i<eq.bands();++i)same=current.gain(i)==eq.gain(i);
+  auto action=menu.addAction(name.replace("&","&&"),[eq]()mutable{
+   if(auto c=SoundCore::instance()){
+    eq.setEnabled(true);
+    c->setEqSettings(eq);
+    sincePaint.invalidate();wake();
+   }
+  });
+  action->setCheckable(true);action->setChecked(same);
+ };
+ // QSettings encodes names containing slashes as nested groups.
+ for(const QString &key:file.allKeys()){
+  if(!key.endsWith("/Preamp"))continue;
+  const QString prefix=key.chopped(6);
+  int count=0;
+  while(count<31&&file.contains(prefix+"Band"+QString::number(count)))++count;
+  if(count!=10&&count!=15&&count!=25&&count!=31)continue;
+  EqSettings eq(static_cast<EqSettings::Bands>(count));
+  bool valid=true;
+  auto read=[&](QString k){
+   bool ok=false;
+   double value=file.value(k).toDouble(&ok);
+   valid=valid&&ok&&std::isfinite(value);
+   return qBound(-20.,value,20.);
+  };
+  eq.setPreamp(read(key));
+  for(int i=0;i<count;i++)eq.setGain(i,read(prefix+"Band"+QString::number(i)));
+  if(valid)add(prefix.chopped(1),eq);
+ }
+ if(menu.isEmpty())add("Plano",EqSettings());
+ menu.addSeparator();
+ auto save=menu.addAction("Guardar ajuste actual…");
+ if(menu.exec(QCursor::pos())!=save)return;
+ const auto name=QInputDialog::getText(nullptr,"Ecualizador","Nombre del ajuste").trimmed();
+ if(name.isEmpty()||name.contains('/')||name.contains(QChar(92)))return;
+ if(file.contains(name+"/Preamp")){
+  QMessageBox::warning(nullptr,"Ecualizador","Ya existe un ajuste con ese nombre. Elige otro nombre.");
+  return;
+ }
+ file.setValue(name+"/Preamp",current.preamp());
+ for(int i=0;i<current.bands();i++)file.setValue(name+"/Band"+QString::number(i),current.gain(i));
+ file.sync();
+ if(file.status()!=QSettings::NoError)QMessageBox::warning(nullptr,"Ecualizador","No se pudo guardar el ajuste.");
+}
+extern "C" int qm(int k,int v){
+ if(k==33){if(live)QTimer::singleShot(0,presets);return 0;}
+ if(k==32){QTimer::singleShot(0,[]{for(auto w:QApplication::topLevelWidgets())if(w->isVisible())w->showMinimized();});return 0;}
+ if(k==30){QTimer::singleShot(0,qApp,&QApplication::quit);return 0;}
+ if(k==31){QTimer::singleShot(0,menu);return 0;}
+ if(!live)return k==0?2:k==27?-1:k==6?180:0;
+ auto c=SoundCore::instance();
+ auto p=MediaPlayer::instance();
+ auto u=QmmpUiSettings::instance();
+ if(!c||!p||!u)return 0;
+ auto eq=c->eqSettings();
+ // Walkit adds 128 to signed MAKI values. Qmmp accepts ±20 dB.
+ auto level=[](double d){return qBound(0,qRound(128+d*127/20),255);};
+ double gain=qBound(-20.,(v-128)*20./127.,20.);
+ switch(k){
+ case 0:return c->state();
+ case 1:return c->elapsed();
+ case 2:return c->duration();
+ case 3:return c->bitrate();
+ case 4:return c->audioParameters().sampleRate()/1000;
+ case 5:return c->audioParameters().channels();
+ case 6:return (qBound(0,c->volume(),100)*255+50)/100;
+ case 7:c->setVolume((qBound(0,v,255)*100+127)/255);break;
+ case 8:return u->isShuffle();
+ case 9:u->setShuffle(v);break;
+ case 10:return u->isRepeatableList();
+ case 11:u->setRepeatableList(v);break;
+ case 12:return eq.isEnabled();
+ case 13:eq.setEnabled(v);c->setEqSettings(eq);break;
+ case 14:return level(eq.preamp());
+ case 15:eq.setPreamp(gain);c->setEqSettings(eq);break;
+ case 16:return qRound(qBound(-100,c->balance(),100)*127.0/100);
+ case 17:c->setBalance(qRound(qBound(-127,v,127)*100.0/127));break;
+ case 18:p->play();break;
+ case 19:p->pause();break;
+ case 20:p->stop();break;
+ case 21:p->next();break;
+ case 22:p->previous();break;
+ case 23:QTimer::singleShot(0,[]{UiHelper::instance()->addFiles();});break;
+ case 24:c->seek(v);break;
+ case 25:return list()?list()->trackCount():0;
+ case 26:return list()&&v>=0&&v<list()->trackCount()?list()->track(v)->duration():0;
+ case 27:return list()?list()->currentIndex():-1;
+ case 28:if(list()&&v>=0&&v<list()->trackCount()){p->stop();list()->setCurrent(v);p->play();}break;
+ default:if(k>=40&&k<50)return level(eq.gain(k-40));
+ if(k>=50&&k<60){eq.setGain(k-50,gain);c->setEqSettings(eq);}
+ }
+ return 0;
+}
+static unsigned inputPane=0,playlistPane=0;
+extern "C" void playlist_pick(const int *rows,size_t n){
+ auto l=live?list():nullptr;
+ if(!l)return;
+ playlistPane=inputPane;
+ QList<PlayListTrack*> selected;
+ for(size_t i=0;i<n;i++)if(rows[i]>=0&&rows[i]<l->trackCount())selected.append(l->track(rows[i]));
+ l->clearSelection();
+ if(!selected.isEmpty())l->setSelected(selected);
+}
+static bool playlistKey(unsigned id,QKeyEvent *e){
+ if(!live||!list()||(!wal_playlist_window(skin,id)&&playlistPane!=id))return false;
+ auto l=list();
+ auto rows=l->selectedTrackIndexes();
+ const int key=e->key();
+ if(e->matches(QKeySequence::SelectAll))l->selectAll();
+ else if(e->modifiers()!=Qt::NoModifier)return false;
+ else if(key==Qt::Key_Delete){
+  if(rows.isEmpty()||e->isAutoRepeat())return true;
+  const int first=*std::min_element(rows.begin(),rows.end());
+  l->removeSelected();
+  l->clearSelection();
+  if(l->trackCount())l->setSelected(l->track(qMin(first,l->trackCount()-1)));
+ }else if(key==Qt::Key_Up||key==Qt::Key_Down||key==Qt::Key_Home||key==Qt::Key_End){
+  if(!l->trackCount())return true;
+  int row=rows.isEmpty()?0:rows.first()+(key==Qt::Key_Up?-1:1);
+  if(key==Qt::Key_Home)row=0;
+  if(key==Qt::Key_End)row=l->trackCount()-1;
+  l->clearSelection();
+  l->setSelected(l->track(qBound(0,row,l->trackCount()-1)));
+ }else if(key==Qt::Key_Return||key==Qt::Key_Enter){
+  if(!rows.isEmpty()&&!e->isAutoRepeat())qm(28,rows.first());
+  return true;
+ }else return false;
+ rows=l->selectedTrackIndexes();
+ wal_sync_rows(skin,rows.constData(),rows.size());
+ if(!rows.isEmpty())event_in(skin,id,9,0,0,rows.first());
+ sincePaint.invalidate();wake();return true;
+}
+class Pane:public QWidget{
+public:
+ unsigned id;
+ QImage frame;
+ int wheelRemainder=0;
+ Pane(unsigned i):QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint),id(i){
+ setAttribute(Qt::WA_TranslucentBackground);
+ setAttribute(Qt::WA_ShowWithoutActivating,!shot.isEmpty());
+ setWindowTitle("Qmmp · Walkit");
+ setMouseTracking(true);
+ }
+ void changeEvent(QEvent *e)override{
+  QWidget::changeEvent(e);
+  if(e->type()==QEvent::WindowStateChange&&!isMinimized()){
+   pending=true;sincePaint.invalidate();wake();
+  }
+ }
+ void paintEvent(QPaintEvent*)override{QPainter(this).drawImage(0,0,frame);}
+ void input(int k,QMouseEvent*e){auto pt=e->pos();inputPane=id;
+ if(k==0)event_in(skin,id,8,e->modifiers().testFlag(Qt::ControlModifier),e->modifiers().testFlag(Qt::ShiftModifier),0);
+ event_in(skin,id,k,pt.x(),pt.y(),seq);sincePaint.invalidate();wake();}
+ void mousePressEvent(QMouseEvent*e)override{if(e->button()==Qt::LeftButton){++seq;input(0,e);}}
+ void mouseMoveEvent(QMouseEvent*e)override{input(e->buttons()&Qt::LeftButton?1:3,e);}
+ void mouseReleaseEvent(QMouseEvent*e)override{if(e->button()==Qt::LeftButton)input(2,e);}
+ void mouseDoubleClickEvent(QMouseEvent*e)override{input(5,e);}
+ void wheelEvent(QWheelEvent *e)override{
+  if(e->phase()==Qt::ScrollBegin)wheelRemainder=0;
+  const int delta=e->angleDelta().y();
+  if(delta)wheelRemainder+=delta*QApplication::wheelScrollLines();
+  else if(e->pixelDelta().y())wheelRemainder+=qRound(120.0*e->pixelDelta().y()/qMax(1,fontMetrics().height()));
+  const int rows=-wheelRemainder/120;
+  wheelRemainder%=120;
+  if(rows){
+   const QPoint pt=e->position().toPoint();
+   event_in(skin,id,10,pt.x(),pt.y(),rows);
+   sincePaint.invalidate();wake();
+  }
+  e->accept();
+ }
+ void leaveEvent(QEvent*)override{wheelRemainder=0;event_in(skin,id,4,0,0,seq);wake();}
+ void contextMenuEvent(QContextMenuEvent*)override{QTimer::singleShot(0,menu);}
+ void keyPressEvent(QKeyEvent*e)override{
+ if(live&&e->key()==Qt::Key_J&&e->modifiers()==Qt::NoModifier){
+  if(!e->isAutoRepeat()&&UiHelper::instance()&&list())UiHelper::instance()->jumpToTrack(this,list());
+  return;
+ }
+ if(live&&e->key()==Qt::Key_P&&e->modifiers()==Qt::ControlModifier){QTimer::singleShot(0,preferences);return;}
+ if(playlistKey(id,e))return;
+ if(e->matches(QKeySequence::Open))QTimer::singleShot(0,choose);
+ else if(e->key()==Qt::Key_Space)qm(qm(0,0)==2?18:19,0);
+ else if(e->key()==Qt::Key_Escape)menu();
+ }
+ void closeEvent(QCloseEvent*)override{event_in(skin,id,7,0,0,0);wake();}
+};
+static QMap<unsigned,Pane*> panes;
+static QSet<unsigned> seen;
+extern "C" void place(unsigned id,int x,int y,int w,int h){
+ seen.insert(id);
+ auto &p=panes[id];
+ if(!p)p=new Pane(id);
+ const QRect rect(origin+QPoint(x,y),QSize(w,h));
+ if(p->geometry()!=rect)p->setGeometry(rect);
+ if(!p->isVisible())p->show();
+}
+extern "C" uint *surface_pixels(unsigned id,int w,int h){
+ auto *p=panes.value(id);
+ if(!p)return nullptr;
+ if(p->frame.size()!=QSize(w,h))
+    p->frame=QImage(w,h,QImage::Format_ARGB32_Premultiplied);
+ if(p->frame.isNull()||p->frame.bytesPerLine()!=4*w)return nullptr;
+ return reinterpret_cast<uint*>(p->frame.bits());
+}
+extern "C" void present(unsigned id,int x,int y,int w,int h){
+ if(auto *p=panes.value(id))p->update(QRect(x,y,w,h));
+}
+static QString themeKey;
+static void saveTheme(){
+ if(!live||!skin||themeKey.isEmpty())return;
+ if(auto raw=wal_changed_theme(skin)){
+  const auto name=QString::fromUtf8(raw);
+  walkit_string_free(raw);
+  if(settings().value(themeKey).toString()!=name){
+   settings().setValue(themeKey,name);
+   settings().sync();
+  }
+  if(qEnvironmentVariableIsSet("WAL_VERIFY_FRAMES"))qInfo()<<"WAL theme"<<name;
+ }
+}
+static int frames=0;
+static void tick(){
+ if(!skin)return;
+ // Walkit checks its 25 ms visual clock inside tick(). Publish before
+ // that check so scripts and every draw call see the same audio snapshot.
+ if(meter)meter->beginTick();
+ pending=walkit_skin_tick(skin)||pending||panes.isEmpty();
+ saveTheme();
+ const int period=fps>0?(1000+fps-1)/fps:0;
+ // Keep MAKI and the player clock running. Leave the last damage pending
+ // until a pane returns, without scheduling a one-millisecond retry loop.
+ const bool suspended=live&&!panes.isEmpty()&&std::all_of(panes.cbegin(),panes.cend(),
+    [](const Pane *p){return p->isMinimized();});
+ if(!suspended&&pending&&(!period||!sincePaint.isValid()||sincePaint.elapsed()>=period)){
+ pending=false;
+ sincePaint.start();
+ seen.clear();
+ paint_all(skin);
+ for(auto id:panes.keys())if(!seen.contains(id))delete panes.take(id);
+ }
+ // Rendering can be capped, but the clock driving MAKI is independent.
+ if(live && !qEnvironmentVariableIsSet("WAL_TEST")){
+  int delay=walkit_delay(skin);
+  if(!suspended&&pending)delay=qMin(delay,qMax(1,period-int(sincePaint.elapsed())));
+  if(timer->interval()!=delay)timer->setInterval(delay);
+ }
+ if(qEnvironmentVariableIsSet("WAL_TEST")&&++frames==10){event_in(skin,0,6,0,0,0);}
+ if(qEnvironmentVariableIsSet("WAL_TEST")&&frames==35){qInfo()<<"Walkit test windows"<<panes.size();qApp->exit(panes.size()>=2?0:4);return;}
+ if(!shot.isEmpty())for(auto p:panes)p->update();
+ if(!shot.isEmpty()&&++frames==120){
+ QRect box;
+ for(auto p:panes)box|=p->geometry();
+ if(box.isEmpty()||box.width()>8192||box.height()>8192){qApp->exit(2);return;}
+ QImage im(box.size(),QImage::Format_ARGB32_Premultiplied);im.fill(Qt::transparent);
+ QPainter painter(&im);
+ for(auto p:panes)painter.drawImage(p->pos()-box.topLeft(),p->frame);
+ painter.end();qApp->exit(im.save(shot)?0:3);
+ }
+}
+static QByteArray readFile(QString name){
+ if(name.isEmpty())return {}; QFile f(name);
+ if(f.size()>128*1024*1024||!f.open(QIODevice::ReadOnly))return {};
+ return f.readAll();
+}
+static QDir collectionDir(){
+ return QDir(QDir(Qmmp::configDir()).absoluteFilePath("skins/modern"));
+}
+// Preserve each distinct archive, including downloads that share a filename.
+// QFile::copy fails on a concurrent collision and never overwrites a skin.
+static QString collectWal(const QString &source){
+ const QFileInfo src(source);
+ auto dir=collectionDir();
+ if(!src.isFile()||!dir.mkpath("."))return {};
+ if(!src.isSymLink()&&src.absolutePath()==dir.absolutePath())return src.absoluteFilePath();
+ QByteArray original;
+ for(const auto &entry:dir.entryInfoList(QDir::Files|QDir::NoSymLinks)){
+  if(entry.size()!=src.size()||entry.suffix().compare("wal",Qt::CaseInsensitive)!=0)continue;
+  if(original.isEmpty())original=readFile(source);
+  if(!original.isEmpty()&&readFile(entry.absoluteFilePath())==original)return entry.absoluteFilePath();
+ }
+ auto dest=dir.absoluteFilePath(src.fileName());
+ for(int i=2;QFileInfo::exists(dest)||QFileInfo(dest).isSymLink();++i)
+  dest=dir.absoluteFilePath(src.completeBaseName()+" ("+QString::number(i)+").wal");
+ return QFile::copy(source,dest)?dest:QString();
+}
+static bool loadWal(QString file){
+ if(!file.endsWith(".wal",Qt::CaseInsensitive))return false;
+ auto bytes=readFile(file),base=readFile(settings().value("wasabi").toString());
+ char *error=nullptr;
+ auto next=walkit_skin_open(bytes.data(),bytes.size(),file.toUtf8(),nullptr,0,base.isEmpty()?nullptr:base.data(),base.size(),"/usr/share/fonts/truetype/liberation",&error);
+ if(!next){
+ QString msg=QString::fromUtf8(error);walkit_string_free(error);
+ if(shot.isEmpty())QMessageBox::warning(nullptr,"Walkit",msg);else qWarning()<<msg;
+ return false;
+ }
+ saveTheme();
+ walkit_skin_free(skin);skin=next;playlistPane=inputPane=0;
+ if(live){
+  themeKey="themes/"+QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+  auto saved=settings().value(themeKey).toString();
+  if(!saved.isEmpty())wal_select_theme(skin,saved.toUtf8());
+ }
+ sincePaint.invalidate();pending=true;
+ auto area=qApp->primaryScreen()->availableGeometry();
+ origin=area.topLeft()+QPoint(50,50);
+ walkit_skin_set_view(skin,area.width()-50,area.height()-50);
+ if(live){
+  const auto copy=collectWal(file);
+  if(copy.isEmpty())QMessageBox::warning(nullptr,"Colección de skins","La skin está en uso, pero no se pudo guardar una copia en la colección.");
+  settings().setValue("wal",copy.isEmpty()?file:copy);
+  settings().sync();
+ }
+ tick();return true;
+}
+#include "manager.h"
+static void choose(){
+ auto path=QFileDialog::getOpenFileName(nullptr,"Elegir skin moderna",QDir::homePath(),"Winamp Modern (*.wal *.WAL)");
+ if(!path.isEmpty())loadWal(path);
+ if(!skin)qApp->quit();
+}
+static void menu(){
+ QMenu m;
+ m.addAction("Abrir skin WAL…",choose);
+ m.addAction("Lista de reproducción",[]{event_in(skin,0,6,0,0,0);sincePaint.invalidate();wake();});
+ if(live){
+ m.addAction("Ajustes del ecualizador…",[]{QTimer::singleShot(0,presets);});
+ auto rates=m.addMenu("Frecuencia de dibujo");
+ for(int rate:{0,60,40,30,20,15}){
+  QString label=rate?QString("%1 fps").arg(rate):QString("Automática");
+  if(rate==20)label+=" · Bajo consumo";
+  auto a=rates->addAction(label,[rate]{fps=rate;settings().setValue("fps",rate);sincePaint.invalidate();wake();});
+  a->setCheckable(true);a->setChecked(fps==rate);
+ }
+ m.addAction("Añadir música…",[]{qm(23,0);});
+ m.addAction("Preferencias de Qmmp…",preferences);
+ m.addAction("Base Wasabi…",[]{
+ auto path=QFileDialog::getOpenFileName(nullptr,"Base Wasabi",{},"ZIP (*.zip)");
+ if(!path.isEmpty()){settings().setValue("wasabi",path);loadWal(settings().value("wal").toString());}
+ });
+ }
+ m.addAction("Salir",qApp,&QApplication::quit);
+ m.exec(QCursor::pos());
+}
+class Session:public QObject{
+public:
+ Session(){
+ qApp->setQuitOnLastWindowClosed(false);
+ timer=new QTimer(this);
+ connect(timer,&QTimer::timeout,this,tick);
+ // MMD3 volumebasstreble 0x1f4 and playertools 0x62 use 10 ms.
+ timer->setTimerType(Qt::PreciseTimer);
+ timer->start(10);
+ if(live)QTimer::singleShot(0,this,[]{
+ if(!MediaPlayer::instance()||!SoundCore::instance()||!UiHelper::instance())qWarning()<<"Qmmp services unavailable";
+ fps=qBound(0,settings().value("fps",0).toInt(),100);
+ auto core=SoundCore::instance();
+ if(core){
+  connect(core,&SoundCore::stateChanged,timer,[]{sincePaint.invalidate();wake();});
+  connect(core,&SoundCore::volumeChanged,timer,[]{wake();});
+  connect(core,&SoundCore::trackInfoChanged,timer,[]{wake();});
+  connect(core,&SoundCore::eqSettingsChanged,timer,[]{wake();});
+ }
+ meter=new Meter;
+ if(qEnvironmentVariableIsSet("WAL_AUDIO_AUDIT")){
+  QTimer::singleShot(8000,qApp,&QApplication::quit);
+ }
+ auto file=qEnvironmentVariable("QMMP_WAL",settings().value("wal").toString());
+ if(file.isEmpty()||!QFileInfo::exists(file)||!loadWal(file))firstSkin();
+ });
+ }
+ ~Session(){saveTheme();timer->stop();timer=nullptr;delete meter;meter=nullptr;qDeleteAll(panes);panes.clear();walkit_skin_free(skin);skin=nullptr;}
+};
+class Factory:public QObject,public UiFactory{
+ Q_OBJECT
+ Q_PLUGIN_METADATA(IID "UiFactory/1.0")
+ Q_INTERFACES(UiFactory)
+public:
+ UiProperties properties()const override{return {"Walkit · Winamp Modern (.wal)","walkit",false};}
+ QObject *create()override{live=true;return new Session;}
+ void showAbout(QWidget*)override{}
+ QString translation()const override{return {};}
+};
+extern "C" int preview(int n,char **args){
+ QApplication a(n,args);
+ Session session;
+ QString path;
+ for(int i=1;i<n;++i){
+ if(QString(args[i])=="--screenshot"&&i+1<n)shot=args[++i];
+ else path=args[i];
+ }
+ if(path.isEmpty())return 1;
+ if(!QFile::exists(path)&&shot.isEmpty())QTimer::singleShot(0,choose);
+ else if(!loadWal(path))return 1;
+ return a.exec();
+}
+#include "wal.moc"
+
+extern "C" QMenu *popup_new(QMenu *parent,const char*title){
+ return parent?parent->addMenu(QString::fromUtf8(title)):new QMenu;
+}
+extern "C" void popup_item(QMenu*m,const char*text,int id,bool checked,bool disabled){
+ if(!text){m->addSeparator();return;}
+ auto a=m->addAction(QString::fromUtf8(text));
+ a->setData(id);a->setCheckable(checked);a->setChecked(checked);a->setEnabled(!disabled);
+}
+extern "C" int popup_run(QMenu *m){
+ timer->stop();
+ auto a=m->exec(QCursor::pos());
+ int result=a?a->data().toInt():0;
+ delete m;
+ timer->start();
+ return result;
+}

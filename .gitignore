@@ -1,0 +1,9 @@
+/build*/
+/engine/target/
+/walkit/target/
+/walkit/Cargo.lock
+*.wal
+*.wsz
+*.so
+*.a
+*.o
