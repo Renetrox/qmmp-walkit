@@ -88,11 +88,20 @@ static SoundCore *playingCore(){
  if(!core||(core->state()!=Qmmp::Playing&&core->state()!=Qmmp::Paused))return nullptr;
  return core;
 }
-static void refreshCover(){
+static QString playingPath(){
  auto *core=playingCore();
- if(!core){clearCover();return;}
+ if(!core)return {};
  auto path=core->trackInfo().path();
- if(path.isEmpty())path=core->path();
+ return path.isEmpty()?core->path():path;
+}
+extern "C" const char* wal_track_path(){
+ static QByteArray data;
+ data=playingPath().toUtf8();
+ return data.constData();
+}
+static void refreshCover(){
+ auto path=playingPath();
+ if(path.isEmpty()){clearCover();return;}
  if(path==coverPath)return;
  // Missing covers are cached as well, so a skin cannot trigger a repeated
  // media-file or directory lookup while drawing the fallback artwork.

@@ -693,7 +693,14 @@ impl SkinRuntime {
             Made::Map { bitmap } => {
                 // ARGB at a point of the loaded bitmap element, or none outside it
                 let pixel = |rt: &mut SkinRuntime, x: i32, y: i32| -> Option<u32> {
-                    let def = rt.bitmap(bitmap.as_deref()?)?;
+                    let id = bitmap.as_deref()?;
+                    if let Some(art) = rt.legacy_cover(id) {
+                        if x < 0 || x >= art.w || y < 0 || y >= art.h {
+                            return None;
+                        }
+                        return art.argb.get(y as usize * art.w as usize + x as usize).copied();
+                    }
+                    let def = rt.bitmap(id)?;
                     let (w, h) = rt.bitmap_size(&def.id)?;
                     if x < 0 || x >= w || y < 0 || y >= h {
                         return None;
@@ -710,12 +717,19 @@ impl SkinRuntime {
                         }
                         Value::Null
                     }
-                    // a map is a greyscale picture; its value at a point is that grey
-                    "getvalue" => Value::Int(
-                        pixel(self, arg(args, 0).as_int(), arg(args, 1).as_int())
+                    // Legacy cover scripts use a positive top-left value as a load probe.
+                    // Only for a valid host cover, treat a black corner as present. Normal
+                    // skin maps retain their original grayscale values.
+                    "getvalue" => {
+                        let x = arg(args, 0).as_int();
+                        let y = arg(args, 1).as_int();
+                        let grey = pixel(self, x, y)
                             .map(|p| ((p >> 16) & 0xff) as i32)
-                            .unwrap_or(0),
-                    ),
+                            .unwrap_or(0);
+                        let loaded_cover = x == 0 && y == 0 && bitmap.as_deref()
+                            .is_some_and(|id| self.legacy_cover(id).is_some());
+                        Value::Int(if loaded_cover { grey.max(1) } else { grey })
+                    }
                     "getargbvalue" => Value::Int(
                         pixel(self, arg(args, 0).as_int(), arg(args, 1).as_int())
                             .map(|p| match arg(args, 2).as_int() {

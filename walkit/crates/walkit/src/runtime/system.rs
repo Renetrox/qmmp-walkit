@@ -103,7 +103,17 @@ impl SkinRuntime {
             "getruntimeversion" => num(5.666),
             "getversionstring" | "getwinampversion" => Value::str("5.66"),
             "getskinname" => str(self.skin_name.clone()),
-            "getplayitemstring" | "getplayitemdisplaytitle" => str(self.player.title()),
+            "getplayitemstring" => {
+                // Legacy MAKI scripts split a file:// source into its directory and basename.
+                // Keep URLs unchanged and give native absolute local paths that same form.
+                let path = self.player.track_path();
+                if path.starts_with('/') {
+                    str(format!("file://{path}"))
+                } else {
+                    str(path)
+                }
+            }
+            "getplayitemdisplaytitle" => str(self.player.title()),
             "getplayitemmetadatastring" | "getmetadatastring" => {
                 // a file without tags answers nothing for its fields; the display title comes from the file name
                 let field = args

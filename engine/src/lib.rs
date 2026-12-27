@@ -500,6 +500,7 @@ extern "C" {
     fn wal_cover_info(w: *mut i32, h: *mut i32) -> u64;
     fn wal_cover_copy(revision: u64, dst: *mut u32, count: usize) -> bool;
     fn wal_track_tag(key: i32) -> *const c_char;
+    fn wal_track_path() -> *const c_char;
     fn place(id: u32, x: i32, y: i32, w: i32, h: i32, fallback: bool);
     fn surface_pixels(id: u32, w: i32, h: i32) -> *mut u32;
     fn present(id: u32, x: i32, y: i32, w: i32, h: i32);
@@ -607,6 +608,9 @@ impl Player for Qmmp {
     }
     fn title(&self) -> String {
         label(-1)
+    }
+    fn track_path(&self) -> String {
+        unsafe { string(wal_track_path()) }
     }
     fn tags(&self) -> BTreeMap<String, String> {
         let fields = [

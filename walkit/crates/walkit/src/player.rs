@@ -58,6 +58,11 @@ pub trait Player {
     fn length_ms(&self) -> i32;
     /// The song's title.
     fn title(&self) -> String;
+    /// Source path or URL of the current track, separate from its display title.
+    /// Empty when the host has no source to expose.
+    fn track_path(&self) -> String {
+        String::new()
+    }
 
     /// Makes `title`, `length_ms` long, the current song, where the player allows a host to
     /// stage one (a check page's fake player); nothing elsewhere.

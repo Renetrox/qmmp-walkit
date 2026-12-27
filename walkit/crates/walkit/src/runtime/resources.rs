@@ -19,9 +19,47 @@ pub(crate) fn hi_dpi_path(file: &str) -> Option<String> {
     Some(format!("{}@2x{}", &file[..split], &file[split..]))
 }
 
+/// Old cover scripts look for a handful of conventional image names alongside a track.
+/// Only recognize absolute local paths and the current track's exact directory; never
+/// grant a skin arbitrary filesystem access. The host has already decoded the cover.
+fn local_cover_directory(id: &str) -> Option<&str> {
+    let path = id.strip_prefix("file://").unwrap_or(id);
+    if !path.starts_with('/') {
+        return None;
+    }
+    let (dir, file) = path.rsplit_once('/')?;
+    let (stem, ext) = file.rsplit_once('.')?;
+    let cover_name = ["cover", "coverart", "folder", "front"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name));
+    let image_ext = ["jpg", "jpeg", "png"]
+        .iter()
+        .any(|name| ext.eq_ignore_ascii_case(name));
+    (cover_name && image_ext).then_some(dir)
+}
+
 impl SkinRuntime {
+    /// Resolve a legacy cover-image request from the current track's folder to the
+    /// host's decoded (possibly embedded) art, without reading files or caching failures.
+    pub(crate) fn legacy_cover(&self, id: &str) -> Option<crate::player::AlbumArt> {
+        let dir = local_cover_directory(id)?;
+        let path = self.player.track_path();
+        let path = path.strip_prefix("file://").unwrap_or(&path);
+        if !path.starts_with('/') || path.rsplit_once('/')?.0 != dir {
+            return None;
+        }
+        self.player.album_art().filter(|a| {
+            a.w > 0 && a.h > 0 && (a.w as usize).checked_mul(a.h as usize) == Some(a.argb.len())
+        })
+    }
+
     /// The bitmap element `id` names, through aliases; a plain file name used as an image.
     pub(crate) fn bitmap(&mut self, id: &str) -> Option<BitmapDef> {
+        // Absolute conventional cover requests belong to the host cover bridge, not the
+        // skin archive. In particular, never retain a negative lookup for every track.
+        if local_cover_directory(id).is_some() {
+            return None;
+        }
         if let Some(found) = self.bitmap_lookups.get(id) {
             return found.clone();
         }
@@ -93,6 +131,9 @@ impl SkinRuntime {
 
     /// The size of bitmap `id`: as its element says, else from its file.
     pub(crate) fn bitmap_size(&mut self, id: &str) -> Option<(i32, i32)> {
+        if let Some(art) = self.legacy_cover(id) {
+            return Some((art.w, art.h));
+        }
         let def = self.bitmap(id)?;
         if let (Some(w), Some(h)) = (def.w, def.h) {
             return Some((w, h));

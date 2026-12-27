@@ -232,6 +232,20 @@ impl SkinRuntime {
             .or(l.image.as_ref())
             .cloned();
         let Some(img) = img else { return };
+        if let Some(art) = self.legacy_cover(&img) {
+            if rect.width > 0 && rect.height > 0 {
+                // A normal Layer uses the destination rectangle just as a skin bitmap does.
+                out.push(DrawCmd::Pixels {
+                    rect,
+                    w: art.w,
+                    h: art.h,
+                    argb: art.argb,
+                    alpha,
+                    stable: true,
+                });
+            }
+            return;
+        }
         let Some(bm) = self.bitmap(&img) else { return };
         let size = if tile { self.bitmap_size(&img) } else { None };
         let Some((tw, th)) = size.filter(|s| s.0 > 0 && s.1 > 0) else {

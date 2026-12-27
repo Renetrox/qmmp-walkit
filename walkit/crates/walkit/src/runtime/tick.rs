@@ -400,6 +400,7 @@ impl SkinRuntime {
 
     /// Tells the scripts what changed in the player since the last tick, as System events.
     fn announce_player(&mut self, status: Status) {
+        let started = status == Status::Playing && self.last_status == Status::Stopped;
         if status != self.last_status {
             match status {
                 Status::Playing => {
@@ -409,12 +410,6 @@ impl SkinRuntime {
                         "onplay"
                     };
                     self.dispatch_system(event, &[]);
-                    // a start announces the song: Winamp fires onTitleChange when playback begins, and
-                    // Bento's file info lays its lines out on that
-                    if self.last_status == Status::Stopped {
-                        let title = self.player.title();
-                        self.dispatch_system("ontitlechange", &[Value::string(title)]);
-                    }
                 }
                 Status::Paused => self.dispatch_system("onpause", &[]),
                 Status::Stopped => self.dispatch_system("onstop", &[]),
@@ -422,9 +417,13 @@ impl SkinRuntime {
             self.last_status = status;
             self.dirty = true;
         }
+        // A new source may have the same display title; legacy cover scripts still need
+        // a notification, including when the source is cleared at stop.
         let title = self.player.title();
-        if title != self.last_title {
+        let path = self.player.track_path();
+        if started || title != self.last_title || path != self.last_track_path {
             self.last_title.clone_from(&title);
+            self.last_track_path = path;
             self.dispatch_system("ontitlechange", &[Value::string(title)]);
             self.dirty = true;
         }

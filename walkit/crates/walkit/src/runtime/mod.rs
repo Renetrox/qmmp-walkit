@@ -336,6 +336,7 @@ pub struct SkinRuntime {
     scripts_started: bool,
     last_status: Status,
     last_title: String,
+    last_track_path: String,
     last_volume: i32,
     last_switches: i32,
     /// The playlist as the last tick read it, for a player that does not number it.
@@ -396,6 +397,7 @@ impl SkinRuntime {
     ) -> Self {
         let last_status = player.status();
         let last_title = player.title();
+        let last_track_path = player.track_path();
         let last_volume = player.volume();
         let last_switches = switches_of(&*player);
         let last_playlist_version = player.playlist_version();
@@ -555,6 +557,7 @@ impl SkinRuntime {
             scripts_started: false,
             last_status,
             last_title,
+            last_track_path,
             last_volume,
             last_switches,
             last_tracks,

@@ -584,6 +584,7 @@ fn album_art_renders_pixels_and_falls_back_to_notfound() {
     struct ArtPlayer {
         inner: FakePlayer,
         art: Rc<RefCell<Option<AlbumArt>>>,
+        path: Rc<RefCell<String>>,
     }
     impl crate::player::Player for ArtPlayer {
         fn status(&self) -> crate::player::Status {
@@ -685,6 +686,9 @@ fn album_art_renders_pixels_and_falls_back_to_notfound() {
         fn album_art(&self) -> Option<AlbumArt> {
             self.art.borrow().clone()
         }
+        fn track_path(&self) -> String {
+            self.path.borrow().clone()
+        }
     }
 
     let mut files = MemoryFiles::new();
@@ -698,11 +702,13 @@ fn album_art_renders_pixels_and_falls_back_to_notfound() {
             r#"<elements><bitmap id="nf" file="nf.png" w="40" h="40"/></elements>"#,
             r#"<container id="main" name="Main" default_visible="1"><layout id="normal" w="120" h="120">"#,
             r#"<AlbumArt id="art" x="10" y="10" w="100" h="100" notfoundImage="nf"/>"#,
+            r#"<layer id="legacy" x="5" y="5" w="20" h="20"/>"#,
             r#"</layout></container>"#,
         )
         .as_bytes(),
     );
     let art_slot = Rc::new(RefCell::new(None));
+    let path_slot = Rc::new(RefCell::new("/music/First/track.mp3".to_owned()));
     let clock: Clock = Rc::new(|| 0);
     let mut rt = SkinRuntime::new(
         Box::new(files),
@@ -710,12 +716,27 @@ fn album_art_renders_pixels_and_falls_back_to_notfound() {
         Box::new(ArtPlayer {
             inner: FakePlayer::new(clock.clone()),
             art: art_slot.clone(),
+            path: path_slot.clone(),
         }),
         SkinSetup::default(),
         clock,
     );
     rt.load();
     let art_id = rt.find_object(rt.main_layout().unwrap(), "art").unwrap();
+    let legacy_id = rt.find_object(rt.main_layout().unwrap(), "legacy").unwrap();
+    let map = rt.create("38603665461b42a7aa75d83f6667bf73").unwrap();
+    let cover_file = "/music/First/cover.jpg";
+    assert_eq!(
+        rt.system_maki_call(0, "getplayitemstring", &[]).unwrap().as_string().as_ref(),
+        "file:///music/First/track.mp3"
+    );
+    assert_ne!(
+        rt.system_maki_call(0, "getplayitemdisplaytitle", &[]).unwrap().as_string().as_ref(),
+        "file:///music/First/track.mp3"
+    );
+    call(&mut rt, map, "loadmap", &[Value::str(cover_file)]);
+    let corner = [Value::Int(0), Value::Int(0)];
+    assert_eq!(call(&mut rt, map, "getvalue", &corner).as_int(), 0);
 
     // Without cover art: isInvalid is true, draws notfoundImage
     assert_eq!(
@@ -731,7 +752,8 @@ fn album_art_renders_pixels_and_falls_back_to_notfound() {
     *art_slot.borrow_mut() = Some(AlbumArt {
         w: 4,
         h: 2,
-        argb: Rc::from(vec![0xFF11_2233u32; 8]),
+        // The top-left pixel is black; the legacy existence probe must still succeed.
+        argb: Rc::from(vec![0xFF00_0000u32; 8]),
     });
     assert!(rt.tick());
     assert_eq!(
@@ -749,6 +771,40 @@ fn album_art_renders_pixels_and_falls_back_to_notfound() {
             ..
         } if *rect == Rect::new(10, 35, 100, 50)
     )));
+
+    // The same cover can be loaded through a legacy Map and assigned to a normal Layer.
+    assert!(call(&mut rt, map, "getvalue", &corner).as_int() > 0);
+    assert_eq!(call(&mut rt, map, "getwidth", &[]).as_int(), 4);
+    assert_eq!(
+        call(&mut rt, map, "getargbvalue", &[Value::Int(0), Value::Int(0), Value::Int(2)]).as_int(),
+        0
+    );
+    call(
+        &mut rt, Handle::Gui(legacy_id), "setxmlparam",
+        &[Value::str("image"), Value::str(cover_file)],
+    );
+    assert!(rt.draw_main().iter().any(|c| matches!(c, DrawCmd::Pixels { rect, w: 4, h: 2, stable: true, .. }
+        if *rect == Rect::new(5, 5, 20, 20))));
+    assert!(rt.legacy_cover("file:///music/First/FOLDER.JPG").is_some());
+    assert!(rt.legacy_cover("/music/Other/cover.jpg").is_none());
+    assert!(rt.legacy_cover("cover.jpg").is_none());
+    assert!(rt.legacy_cover("/music/First/secret.jpg").is_none());
+    assert!(rt.legacy_cover("https://example.test/cover.jpg").is_none());
+
+    // A different track in a different directory, even with an unchanged title,
+    // must invalidate the old reference and expose the new one.
+    *path_slot.borrow_mut() = "/music/Second/track.mp3".to_owned();
+    assert!(rt.tick());
+    assert_eq!(call(&mut rt, map, "getvalue", &corner).as_int(), 0);
+    assert!(rt.legacy_cover("/music/Second/cover.jpg").is_some());
+    assert!(!rt.draw_main().iter().any(|c| matches!(c, DrawCmd::Pixels { rect, .. }
+        if *rect == Rect::new(5, 5, 20, 20))));
+
+    *path_slot.borrow_mut() = String::new();
+    *art_slot.borrow_mut() = None;
+    assert!(rt.tick());
+    assert_eq!(call(&mut rt, map, "getvalue", &corner).as_int(), 0);
+    assert!(rt.legacy_cover("/music/Second/cover.jpg").is_none());
 }
 
 fn attach_rating_listener(rt: &mut SkinRuntime, sys: Handle) -> usize {
