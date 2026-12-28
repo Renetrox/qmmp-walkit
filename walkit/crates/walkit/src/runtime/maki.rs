@@ -1108,7 +1108,7 @@ impl SkinRuntime {
     /// A numeric config attribute; repeat is 0 off, 1 the playlist, -1 the song.
     pub(crate) fn config_value(&mut self, name: &str) -> i32 {
         match name.to_lowercase().as_str() {
-            "repeat" => self.player.repeat() as i32,
+            "repeat" => self.player.repeat_mode(),
             k => {
                 if let Some(a) = self.script_attribute(name) {
                     let data = self.attribute_data(a);
@@ -1126,7 +1126,7 @@ impl SkinRuntime {
 
     pub(crate) fn set_config_value(&mut self, name: &str, value: i32) {
         match name.to_lowercase().as_str() {
-            "repeat" => self.player.set_repeat(value != 0),
+            "repeat" => self.player.set_repeat_mode(value),
             k => {
                 if let Some(a) = self.script_attribute(name) {
                     self.attribute_set_data(a, &value.to_string());

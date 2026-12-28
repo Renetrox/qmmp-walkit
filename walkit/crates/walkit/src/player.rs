@@ -117,6 +117,15 @@ pub trait Player {
     fn repeat(&self) -> bool;
     /// Sets repeat.
     fn set_repeat(&mut self, on: bool);
+
+    /// Winamp repeat mode: 0 off, 1 playlist, -1 current track.
+    /// Hosts with only a boolean repeat retain their existing behavior.
+    fn repeat_mode(&self) -> i32 {
+        i32::from(self.repeat())
+    }
+    fn set_repeat_mode(&mut self, mode: i32) {
+        self.set_repeat(mode != 0);
+    }
     /// Crossfade on.
     fn crossfade(&self) -> bool;
     /// Sets crossfade.

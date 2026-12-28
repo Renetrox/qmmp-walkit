@@ -663,10 +663,16 @@ impl Player for Qmmp {
         send(9, v.into())
     }
     fn repeat(&self) -> bool {
-        get(10) != 0
+        self.repeat_mode() != 0
     }
     fn set_repeat(&mut self, v: bool) {
-        send(11, v.into())
+        self.set_repeat_mode(v.into())
+    }
+    fn repeat_mode(&self) -> i32 {
+        get(80)
+    }
+    fn set_repeat_mode(&mut self, v: i32) {
+        send(81, v)
     }
     fn crossfade(&self) -> bool {
         false

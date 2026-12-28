@@ -1,4 +1,8 @@
 #include <QInputDialog>
+#include <QPointer>
+#include <QLineEdit>
+#include <utility>
+#include <qmmpui/playlistmanager.h>
 #include <qmmp/qmmp.h>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
@@ -56,15 +60,18 @@ static QSettings &settings(){static QSettings prefs("Qmmp","Walkit");return pref
 static void choose();
 static void preferences();
 static void menu();
+static void nativeAction(int k,int v);
+static bool alwaysOnTop=false;
 static PlayListModel* list(){
  auto m=PlayListManager::instance();
- return m?m->currentPlayList():nullptr;
+ return m?m->selectedPlayList():nullptr;
 }
 extern "C" const char* caption(int i){
  static QByteArray data;
  data.clear();
- if(live && list()){
- auto l=list();
+ if(live && PlayListManager::instance()){
+ auto l=i<0?PlayListManager::instance()->currentPlayList():list();
+ if(!l)return data.constData();
  if(i<0)i=l->currentIndex();
  if(i>=0 && i<l->trackCount() && l->track(i))data=l->track(i)->formattedTitle(0).toUtf8();
  }
@@ -220,6 +227,7 @@ static void presets(){
  if(file.status()!=QSettings::NoError)QMessageBox::warning(nullptr,"Ecualizador","No se pudo guardar el ajuste.");
 }
 extern "C" int qm(int k,int v){
+ if(k>=60&&k<=76){if(live&&timer)QTimer::singleShot(0,timer,[k,v]{nativeAction(k,v);});return 0;}
  if(k==33){if(live)QTimer::singleShot(0,presets);return 0;}
  if(k==32){QTimer::singleShot(0,[]{for(auto w:QApplication::topLevelWidgets())if(w->isVisible())w->showMinimized();});return 0;}
  if(k==30){QTimer::singleShot(0,qApp,&QApplication::quit);return 0;}
@@ -234,6 +242,8 @@ extern "C" int qm(int k,int v){
  auto level=[](double d){return qBound(0,qRound(128+d*127/20),255);};
  double gain=qBound(-20.,(v-128)*20./127.,20.);
  switch(k){
+ case 80:return u->isRepeatableTrack()?-1:u->isRepeatableList()?1:0;
+ case 81:u->setRepeatableTrack(v<0);u->setRepeatableList(v>0);break;
  case 0:return c->state();
  case 1:return c->elapsed();
  case 2:return c->duration();
@@ -257,12 +267,14 @@ extern "C" int qm(int k,int v){
  case 20:p->stop();break;
  case 21:p->next();break;
  case 22:p->previous();break;
- case 23:QTimer::singleShot(0,[]{UiHelper::instance()->addFiles();});break;
+ case 23:QTimer::singleShot(0,[]{if(auto u=UiHelper::instance())u->addFiles();});break;
  case 24:c->seek(v);break;
  case 25:return list()?list()->trackCount():0;
  case 26:return list()&&v>=0&&v<list()->trackCount()?list()->track(v)->duration():0;
- case 27:return list()?list()->currentIndex():-1;
- case 28:if(list()&&v>=0&&v<list()->trackCount()){p->stop();list()->setCurrent(v);p->play();}break;
+ case 27:return list()&&list()==PlayListManager::instance()->currentPlayList()?list()->currentIndex():-1;
+ case 28:if(auto l=list();l&&v>=0&&v<l->trackCount()){
+  p->stop();PlayListManager::instance()->activatePlayList(l);l->setCurrent(v);p->play();
+ }break;
  default:if(k>=40&&k<50)return level(eq.gain(k-40));
  if(k>=50&&k<60){eq.setGain(k-50,gain);c->setEqSettings(eq);}
  }
@@ -314,6 +326,7 @@ public:
  int wheelRemainder=0;
  Pane(unsigned i):QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint),id(i){
  setAttribute(Qt::WA_TranslucentBackground);
+ if(alwaysOnTop)setWindowFlag(Qt::WindowStaysOnTopHint);
  setAttribute(Qt::WA_ShowWithoutActivating,!shot.isEmpty());
  setWindowTitle("Qmmp · Walkit");
  setMouseTracking(true);
@@ -347,7 +360,10 @@ public:
   e->accept();
  }
  void leaveEvent(QEvent*)override{wheelRemainder=0;event_in(skin,id,4,0,0,seq);wake();}
- void contextMenuEvent(QContextMenuEvent*)override{QTimer::singleShot(0,menu);}
+ void contextMenuEvent(QContextMenuEvent*)override{
+  if(live&&wal_playlist_window(skin,id))QTimer::singleShot(0,[]{nativeAction(76,0);});
+  else QTimer::singleShot(0,menu);
+ }
  void keyPressEvent(QKeyEvent*e)override{
  if(live&&e->key()==Qt::Key_J&&e->modifiers()==Qt::NoModifier){
   if(!e->isAutoRepeat()&&UiHelper::instance()&&list())UiHelper::instance()->jumpToTrack(this,list());
@@ -363,6 +379,161 @@ public:
 };
 static QMap<unsigned,Pane*> panes;
 static QSet<unsigned> seen;
+static void syncSelection(){
+ if(skin&&list()){
+  const auto rows=list()->selectedTrackIndexes();
+  wal_sync_rows(skin,rows.constData(),rows.size());
+ }
+ pending=true;sincePaint.invalidate();wake();
+}
+static void setTopmost(bool on){
+ alwaysOnTop=on;
+ settings().setValue("alwaysOnTop",on);
+ for(auto p:panes){
+  const auto state=p->windowState();
+  const bool visible=p->isVisible();
+  p->setWindowFlag(Qt::WindowStaysOnTopHint,on);
+  if(visible){p->setWindowState(state);p->show();}
+ }
+}
+static void fillPlayback(QMenu &m){
+ auto c=SoundCore::instance();
+ auto u=QmmpUiSettings::instance();
+ auto p=MediaPlayer::instance();
+ if(!c||!u||!p)return;
+ auto check=[&](QString label,bool checked,auto callback){
+  auto a=m.addAction(label);
+  a->setCheckable(true);a->setChecked(checked);
+  QObject::connect(a,&QAction::triggered,&m,callback);
+ };
+ m.addAction(QObject::tr("Play / Pause"),[]{nativeAction(67,0);});
+ m.addAction(QObject::tr("Stop"),[]{qm(20,0);});
+ m.addAction(QObject::tr("Previous"),[]{qm(22,0);});
+ m.addAction(QObject::tr("Next"),[]{qm(21,0);});
+ m.addSeparator();
+ m.addAction(QObject::tr("Jump to track…"),[]{nativeAction(71,0);});
+ m.addAction(QObject::tr("Track information…"),[]{nativeAction(65,0);});
+ m.addSeparator();
+ check(QObject::tr("Shuffle"),u->isShuffle(),[u](bool on){u->setShuffle(on);});
+ check(QObject::tr("Repeat playlist"),u->isRepeatableList(),[u](bool on){u->setRepeatableList(on);});
+ check(QObject::tr("Repeat track"),u->isRepeatableTrack(),[u](bool on){u->setRepeatableTrack(on);});
+ check(QObject::tr("No playlist advance"),u->isNoPlayListAdvance(),[u](bool on){u->setNoPlayListAdvance(on);});
+ check(QObject::tr("Playlist transition"),u->isPlayListTransitionEnabled(),[u](bool on){u->setPlayListTransitionEnabled(on);});
+ check(QObject::tr("Mute"),c->isMuted(),[c](bool on){c->setMuted(on);});
+ check(QObject::tr("Always on top"),alwaysOnTop,[](bool on){setTopmost(on);});
+}
+// These are user-facing Qmmp operations, not skin-local simulations. Removal
+// operates on playlist entries only, never on the music files themselves.
+static void nativeAction(int k,int v){
+ if(!live||!skin)return;
+ auto manager=PlayListManager::instance();
+ auto helper=UiHelper::instance();
+ auto core=SoundCore::instance();
+ auto player=MediaPlayer::instance();
+ if(!manager||!helper||!core||!player)return;
+ auto model=list();
+ auto parent=qApp->activeWindow();
+ switch(k){
+ case 65:
+  if(auto playing=manager->currentPlayList())playing->showDetailsForCurrent(parent);
+  return;
+ case 66:core->setMuted(!core->isMuted());wake();return;
+ case 67:if(core->state()==Qmmp::Playing)player->pause();else player->play();wake();return;
+ case 68:setTopmost(!alwaysOnTop);return;
+ case 69:helper->about(parent);return;
+ case 70:
+  if(core->duration()>0)core->seek(qBound<qint64>(0,core->elapsed()+v,core->duration()));
+  wake();return;
+ case 71:if(model)helper->jumpToTrack(parent,model);return;
+ case 72:preferences();return;
+ case 74:if(model)helper->addDirectory(parent,model);return;
+ case 75:if(model)helper->addUrl(parent,model);return;
+ default:break;
+ }
+ if(!model)return;
+ // A popup is deferred from Rust, and MAKI keeps ticking during exec().
+ // Suppress duplicate native menus while one is already open.
+ static bool menuOpen=false;
+ if(menuOpen)return;
+ menuOpen=true;
+ QMenu m;
+ auto item=[&](const char *label,auto callback){
+  return m.addAction(QObject::tr(label),callback);
+ };
+ // Use the manager's selected playlist, just like the classic interface.
+ if(k==60){
+  item("Add files…",[helper]{helper->addFiles();});
+  item("Add directory…",[helper]{helper->addDirectory();});
+  item("Add URL…",[helper]{helper->addUrl();});
+ }else if(k==61){
+  item("Remove selected",[manager]{manager->removeSelected();});
+  item("Remove all",[manager]{manager->clear();});
+  item("Remove unselected",[manager]{manager->removeUnselected();});
+  m.addSeparator();
+  item("Remove unavailable",[manager]{manager->removeInvalidTracks();});
+  item("Remove duplicates",[manager]{manager->removeDuplicates();});
+  item("Refresh metadata",[manager]{manager->refresh();});
+ }else if(k==62){
+  item("Select all",[manager]{manager->selectAll();});
+  item("Select none",[manager]{manager->clearSelection();});
+  item("Invert selection",[manager]{manager->invertSelection();});
+ }else if(k==63){
+  item("Track information…",[manager]{manager->showDetails();});
+  item("Add selected to queue",[manager]{manager->addToQueue();});
+  item("Clear queue",[manager]{manager->clearQueue();});
+  item("Stop after selected",[manager]{manager->stopAfterSelected();});
+  m.addSeparator();
+  for(bool selected:{false,true}){
+   auto sort=m.addMenu(selected?QObject::tr("Sort selection"):QObject::tr("Sort playlist"));
+   for(auto entry: {std::pair<const char*,PlayListModel::SortMode>{"Title",PlayListModel::TITLE},
+          {"Artist",PlayListModel::ARTIST},{"Album",PlayListModel::ALBUM},
+          {"Track number",PlayListModel::TRACK},{"Filename",PlayListModel::FILENAME}}){
+    sort->addAction(QObject::tr(entry.first),[manager,selected,mode=entry.second]{
+     if(selected)manager->sortSelection(mode);else manager->sort(mode);
+    });
+   }
+  }
+  item("Reverse list",[manager]{manager->reverseList();});
+  item("Randomize list",[manager]{manager->randomizeList();});
+ }else if(k==64){
+  item("New playlist",[manager]{if(auto l=manager->createPlayList())manager->selectPlayList(l);});
+  item("Rename playlist…",[manager]{
+   QPointer<PlayListModel> l=manager->selectedPlayList();
+   if(!l)return;
+   bool ok=false;
+   auto name=QInputDialog::getText(qApp->activeWindow(),QObject::tr("Playlist"),
+     QObject::tr("Name"),QLineEdit::Normal,l->name(),&ok).trimmed();
+   if(ok&&l&&!name.isEmpty())l->setName(name);
+  });
+  item("Close playlist…",[manager]{
+   QPointer<PlayListModel> l=manager->selectedPlayList();
+   if(l&&QMessageBox::question(qApp->activeWindow(),QObject::tr("Playlist"),
+      QObject::tr("Close this playlist?"))==QMessageBox::Yes&&l)manager->removePlayList(l);
+  });
+  m.addSeparator();
+  item("Load playlist…",[helper]{helper->loadPlayList();});
+  item("Save playlist…",[helper]{helper->savePlayList();});
+  m.addSeparator();
+  item("Previous playlist",[manager]{manager->selectPreviousPlayList();});
+  item("Next playlist",[manager]{manager->selectNextPlayList();});
+  auto select=m.addMenu(QObject::tr("Select playlist"));
+  for(auto l:manager->playLists()){
+   auto a=select->addAction(l->name().replace("&","&&"),[manager,l=QPointer<PlayListModel>(l)]{
+    if(l)manager->selectPlayList(l);
+   });
+   a->setCheckable(true);a->setChecked(l==model);
+  }
+ }else if(k==76){
+  item("Track information…",[manager]{manager->showDetails();});
+  item("Remove selected",[manager]{manager->removeSelected();});
+  item("Add selected to queue",[manager]{manager->addToQueue();});
+  item("Stop after selected",[manager]{manager->stopAfterSelected();});
+ }else if(k==73)fillPlayback(m);
+ if(!m.isEmpty())m.exec(QCursor::pos());
+ menuOpen=false;
+ syncSelection();
+}
+
 extern "C" void place(unsigned id,int x,int y,int w,int h,bool fallback){
  seen.insert(id);
  auto &p=panes[id];
@@ -370,6 +541,7 @@ extern "C" void place(unsigned id,int x,int y,int w,int h,bool fallback){
   p=new Pane(id);
   if(fallback){
    p->setWindowFlags(Qt::Window|Qt::WindowTitleHint|Qt::WindowCloseButtonHint);
+   if(alwaysOnTop)p->setWindowFlag(Qt::WindowStaysOnTopHint);
    p->setAttribute(Qt::WA_TranslucentBackground,false);
    p->setWindowTitle("Qmmp · Lista de reproducción");
    p->setFixedSize(w,h);
@@ -550,7 +722,12 @@ static void menu(){
   auto a=rates->addAction(label,[rate]{fps=rate;settings().setValue("fps",rate);sincePaint.invalidate();wake();});
   a->setCheckable(true);a->setChecked(fps==rate);
  }
- m.addAction("Añadir música…",[]{qm(23,0);});
+ m.addAction("Añadir música…",[]{QTimer::singleShot(0,[]{nativeAction(60,0);});});
+ auto controls=m.addMenu(QObject::tr("Playback"));
+ fillPlayback(*controls);
+ auto playlist=m.addMenu(QObject::tr("Playlist"));
+ for(auto entry: {std::pair<const char*,int>{"Add",60},{"Remove",61},{"Select",62},{"Miscellaneous",63},{"Playlists",64}})
+  playlist->addAction(QObject::tr(entry.first),[k=entry.second]{QTimer::singleShot(0,[k]{nativeAction(k,0);});});
  m.addAction("Preferencias de Qmmp…",preferences);
  m.addAction("Base Wasabi…",[]{
  auto path=walkitOpenFile(nullptr,"Base Wasabi",{},"ZIP (*.zip)");
@@ -572,12 +749,17 @@ public:
  if(live)QTimer::singleShot(0,this,[]{
  if(!MediaPlayer::instance()||!SoundCore::instance()||!UiHelper::instance())qWarning()<<"Qmmp services unavailable";
  fps=qBound(0,settings().value("fps",0).toInt(),100);
+ alwaysOnTop=settings().value("alwaysOnTop",false).toBool();
  auto core=SoundCore::instance();
  if(core){
   connect(core,&SoundCore::stateChanged,timer,[]{sincePaint.invalidate();wake();});
   connect(core,&SoundCore::volumeChanged,timer,[]{wake();});
   connect(core,&SoundCore::trackInfoChanged,timer,[]{wake();});
   connect(core,&SoundCore::eqSettingsChanged,timer,[]{wake();});
+  connect(core,&SoundCore::mutedChanged,timer,[]{wake();});
+ }
+ if(auto manager=PlayListManager::instance()){
+  connect(manager,&PlayListManager::selectedPlayListChanged,timer,[]{if(timer)QTimer::singleShot(0,timer,syncSelection);});
  }
  meter=new Meter;
  if(qEnvironmentVariableIsSet("WAL_AUDIO_AUDIT")){

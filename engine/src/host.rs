@@ -328,8 +328,26 @@ impl SkinHost for Host {
             "MENU" if param.is_some_and(|p| p.trim().eq_ignore_ascii_case("presets")) => {
                 crate::send(33, 0)
             }
-            "PE_ADD" => crate::send(23, 0),
-            "SYSMENU" | "CONTROLMENU" | "MENU" | "MAINMENU" | "OPTIONS" | "PREFERENCES" => {
+            // Schedule native dialogs/menus outside a running MAKI callback.
+            "PE_ADD" => crate::send(60, 0),
+            "PE_REM" => crate::send(61, 0),
+            "PE_SEL" => crate::send(62, 0),
+            "PE_MISC" => crate::send(63, 0),
+            "PE_LIST" => crate::send(64, 0),
+            "PLAYLIST_MENU" => crate::send(76, 0),
+            "TRACKINFO" => crate::send(65, 0),
+            "MUTE" | "VOLUME_MUTE" => crate::send(66, 0),
+            "PLAY_PAUSE" | "PLAYPAUSE" => crate::send(67, 0),
+            "ALWAYS_ON_TOP" => crate::send(68, 0),
+            "ABOUT" => crate::send(69, 0),
+            "FFWD_5S" => crate::send(70, 5000),
+            "REWIND_5S" => crate::send(70, -5000),
+            "JUMP_TO_TRACK" => crate::send(71, 0),
+            "WA5:PREFS" | "OPTIONS" | "PREFERENCES" => crate::send(72, 0),
+            "CONTROLMENU" => crate::send(73, 0),
+            "ADD_DIRECTORY" | "ADD_FOLDER" => crate::send(74, 0),
+            "ADD_URL" => crate::send(75, 0),
+            "SYSMENU" | "MENU" | "MAINMENU" => {
                 crate::send(31, 0)
             }
             _ => eprintln!("Walkit action {action}"),

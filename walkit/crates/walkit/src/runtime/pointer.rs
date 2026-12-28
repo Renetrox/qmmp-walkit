@@ -1543,7 +1543,10 @@ impl SkinRuntime {
             | "VIS_PREV" | "VIS_MENU" | "VIS_FS" | "VID_FS" | "VID_1X" | "VID_2X" | "VID_TV"
             | "VID_MISC" | "EQ_PRESETS" | "PLAYLIST" | "PLAYLIST_SELECT" | "PLAYLIST_SELECTION"
             | "PLAYLIST_MENU" | "ALWAYS_ON_TOP" | "DOUBLESIZE" | "ABOUT" | "PE_ADD" | "PE_REM"
-            | "PE_SEL" | "PE_MISC" | "PE_LIST" => {
+            | "PE_SEL" | "PE_MISC" | "PE_LIST" | "MUTE" | "VOLUME_MUTE"
+            | "PLAY_PAUSE" | "PLAYPAUSE" | "FFWD_5S" | "REWIND_5S"
+            | "JUMP_TO_TRACK" | "WA5:PREFS" | "PREFERENCES" | "OPTIONS"
+            | "ADD_DIRECTORY" | "ADD_FOLDER" | "ADD_URL" => {
                 if self.host_actions {
                     self.host.host_action(&a, param, from);
                 }
