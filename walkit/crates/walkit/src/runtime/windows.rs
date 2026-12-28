@@ -164,6 +164,32 @@ impl SkinRuntime {
         out
     }
 
+    /// Conventional modern-skin notification containers are transient, even when
+    /// declared as ordinary static XML containers (e.g. Jpod's "notifier").
+    pub(crate) fn notification_container(&self, c: ContainerId) -> bool {
+        let id = self.containers[c].id.to_ascii_lowercase();
+        matches!(id.as_str(), "notifier" | "notification" | "notifications")
+            || id.starts_with("notifier.")
+            || id.starts_with("notification.")
+    }
+
+    /// Whether this layout belongs to a notification container.
+    pub fn is_notification_window(&self, id: WindowId) -> bool {
+        self.layouts_by_id
+            .get((id.0 as usize).wrapping_sub(1))
+            .and_then(|&o| self.objects[o].layout())
+            .and_then(|d| d.container)
+            .is_some_and(|c| self.notification_container(c))
+    }
+
+    /// A notifier may need to appear even when every native player window is minimized.
+    pub fn notification_visible(&self) -> bool {
+        self.opened.iter().any(|&c| {
+            self.notification_container(c)
+                && self.containers[c].current.is_some_and(|l| self.objects[l].base.visible)
+        })
+    }
+
     /// The window container `container` shows now, or `None` when the skin has no such container.
     pub fn window_of(&self, container: &str) -> Option<WindowId> {
         self.toggle_target(container)

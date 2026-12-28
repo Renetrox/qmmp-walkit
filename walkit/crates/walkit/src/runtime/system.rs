@@ -545,7 +545,8 @@ impl SkinRuntime {
             "istransparencyavailable" | "isdesktopalphaavailable" | "isproversion" => {
                 Value::Bool(false)
             }
-            "isvideo" | "isvideofullscreen" | "isminimized" | "isloadingskin"
+            "isminimized" => int(i32::from(self.app_minimized)),
+            "isvideo" | "isvideofullscreen" | "isloadingskin"
             | "getplaylistcount" | "getfilesize" => int(0),
             "iskeydown" => int(i32::from(self.held_keys.contains(&arg(args, 0).as_int()))),
             "getwac" => Value::Null,

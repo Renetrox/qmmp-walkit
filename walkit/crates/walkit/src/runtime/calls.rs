@@ -90,7 +90,8 @@ impl SkinRuntime {
         Some(match name {
             "show" => {
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
-                    if self.containers[c].dynamic || self.playlist_windows.contains(&c) {
+                    if self.containers[c].dynamic || self.playlist_windows.contains(&c)
+                        || self.notification_container(c) {
                         if self.containers[c].current != Some(o) {
                             let id = self.objects[o].base.id.clone();
                             self.switch_to(c, &id);
@@ -105,7 +106,13 @@ impl SkinRuntime {
             }
             "hide" => {
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
-                    if self.containers[c].dynamic || self.playlist_windows.contains(&c) {
+                    if self.notification_container(c) && !self.containers[c].dynamic {
+                        self.hide_object(o);
+                        self.close_container(c);
+                        return Some(Value::Null);
+                    }
+                    if self.containers[c].dynamic || self.playlist_windows.contains(&c)
+                        || self.notification_container(c) {
                         self.show_container(c, false);
                         return Some(Value::Null);
                     }
@@ -115,7 +122,8 @@ impl SkinRuntime {
             }
             "isvisible" => {
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
-                    if self.containers[c].dynamic || self.playlist_windows.contains(&c) {
+                    if self.containers[c].dynamic || self.playlist_windows.contains(&c)
+                        || self.notification_container(c) {
                         let shown = !self.containers[c].closed
                             && self.is_open(c)
                             && self.containers[c].current == Some(o)

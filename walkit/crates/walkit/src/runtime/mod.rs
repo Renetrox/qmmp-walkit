@@ -263,6 +263,7 @@ pub struct SkinRuntime {
     pub(crate) focused_part: Option<crate::host::FocusedPart>,
     /// Whether another app has the keyboard, as the host said: then no window shows the focus.
     pub(crate) app_inactive: bool,
+    pub(crate) app_minimized: bool,
     shown_before: HashSet<ContainerId>,
     pub(crate) scripts: Vec<Script>,
     pub(crate) systems: Vec<SystemObject>,
@@ -496,6 +497,7 @@ impl SkinRuntime {
             held_keys: HashSet::new(),
             focused_part: None,
             app_inactive: false,
+            app_minimized: false,
             shown_before: HashSet::new(),
             scripts: Vec::new(),
             systems: Vec::new(),
@@ -637,6 +639,14 @@ impl SkinRuntime {
             *self.playlist.borrow_mut() = version.map(|v| (v, tracks.clone()));
         }
         tracks
+    }
+
+    /// Desktop hosts report minimize state separately from keyboard focus.
+    pub fn set_app_minimized(&mut self, minimized: bool) {
+        if self.app_minimized != minimized {
+            self.app_minimized = minimized;
+            self.invalidate();
+        }
     }
 
     /// The screen a skin may place windows on before the host sets a view size, in layout pixels.

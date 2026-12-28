@@ -501,7 +501,7 @@ extern "C" {
     fn wal_cover_copy(revision: u64, dst: *mut u32, count: usize) -> bool;
     fn wal_track_tag(key: i32) -> *const c_char;
     fn wal_track_path() -> *const c_char;
-    fn place(id: u32, x: i32, y: i32, w: i32, h: i32, fallback: bool);
+    fn place(id: u32, x: i32, y: i32, w: i32, h: i32, fallback: bool, notification: bool);
     fn surface_pixels(id: u32, w: i32, h: i32) -> *mut u32;
     fn present(id: u32, x: i32, y: i32, w: i32, h: i32);
 }
@@ -786,7 +786,8 @@ pub unsafe extern "C" fn paint_all(s: *mut WalkitSkin) {
         for id in ids {
             let r = s.runtime.window_rect(id);
             if (1..=4096).contains(&r.width) && (1..=4096).contains(&r.height) {
-                place(id.0, r.left, r.top, r.width, r.height, s.runtime.is_playlist_fallback(id));
+                place(id.0, r.left, r.top, r.width, r.height,
+                    s.runtime.is_playlist_fallback(id), s.runtime.is_notification_window(id));
             } else {
                 s.retained.remove(&id);
             }
@@ -878,6 +879,58 @@ pub unsafe extern "C" fn wal_changed_theme(s: *mut WalkitSkin) -> *mut c_char {
         s.last_theme = name.map(str::to_owned);
         CString::new(name.unwrap_or_default()).map_or(std::ptr::null_mut(), CString::into_raw)
     })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wal_desktop_state(s: *mut WalkitSkin, active: bool, minimized: bool) {
+    with_skin(s, (), |s| {
+        s.runtime.set_app_active(active);
+        s.runtime.set_app_minimized(minimized);
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wal_notification_visible(s: *mut WalkitSkin) -> bool {
+    with_skin(s, false, |s| s.runtime.notification_visible())
+}
+
+// Use the runtime's existing Config attributes rather than duplicating skin settings.
+#[no_mangle]
+pub unsafe extern "C" fn wal_has_skin_options(s: *mut WalkitSkin) -> bool {
+    with_skin(s, false, |s| !s.runtime.skin_options().entries.is_empty())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wal_show_skin_options(s: *mut WalkitSkin) {
+    use walkit::host::{MenuItem, OptionEntry, OptionKey, SkinMenu};
+    fn menu(entries: Vec<OptionEntry>, keys: &mut Vec<OptionKey>) -> SkinMenu {
+        SkinMenu {
+            items: entries.into_iter().map(|entry| match entry {
+                OptionEntry::Separator => MenuItem::Separator,
+                OptionEntry::Submenu { text, entries } => MenuItem::Submenu {
+                    text, menu: menu(entries, keys),
+                },
+                OptionEntry::Toggle { key, text, checked, .. } => {
+                    keys.push(key);
+                    MenuItem::Command { id: keys.len() as i32, text, checked, disabled: false }
+                }
+            }).collect(),
+        }
+    }
+    with_skin(s, (), |s| {
+        let mut keys = Vec::new();
+        let popup = menu(s.runtime.skin_options().entries, &mut keys);
+        if popup.items.is_empty() {
+            return;
+        }
+        let selected = host::popup(&popup);
+        if selected > 0 {
+            if let Some(key) = keys.get(selected as usize - 1) {
+                s.runtime.toggle_skin_option(key);
+                s.redraw.set(true);
+            }
+        }
+    });
 }
 
 #[no_mangle]

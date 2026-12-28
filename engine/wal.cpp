@@ -35,6 +35,10 @@ void walkit_string_free(char*);
 bool walkit_skin_tick(void*);
 int walkit_delay(void*);
 void walkit_skin_set_view(void*,int,int);
+void wal_desktop_state(void*,bool,bool);
+bool wal_notification_visible(void*);
+bool wal_has_skin_options(void*);
+void wal_show_skin_options(void*);
 void paint_all(void*);
 bool wal_playlist_window(void*,unsigned);
 void wal_sync_rows(void*,const int*,size_t);
@@ -310,17 +314,20 @@ static bool playlistKey(unsigned id,QKeyEvent *e){
 class Pane:public QWidget{
 public:
  unsigned id;
+ bool notification=false;
  QImage frame;
  int wheelRemainder=0;
- Pane(unsigned i):QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint),id(i){
+ Pane(unsigned i,bool notify):QWidget(nullptr,notify
+     ? Qt::WindowFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus)
+     : Qt::WindowFlags(Qt::Window|Qt::FramelessWindowHint)),id(i),notification(notify){
  setAttribute(Qt::WA_TranslucentBackground);
- setAttribute(Qt::WA_ShowWithoutActivating,!shot.isEmpty());
+ setAttribute(Qt::WA_ShowWithoutActivating,notification||!shot.isEmpty());
  setWindowTitle("Qmmp · Walkit");
  setMouseTracking(true);
  }
  void changeEvent(QEvent *e)override{
   QWidget::changeEvent(e);
-  if(e->type()==QEvent::WindowStateChange&&!isMinimized()){
+  if(e->type()==QEvent::WindowStateChange){
    pending=true;sincePaint.invalidate();wake();
   }
  }
@@ -363,11 +370,12 @@ public:
 };
 static QMap<unsigned,Pane*> panes;
 static QSet<unsigned> seen;
-extern "C" void place(unsigned id,int x,int y,int w,int h,bool fallback){
+extern "C" void place(unsigned id,int x,int y,int w,int h,bool fallback,bool notification){
  seen.insert(id);
  auto &p=panes[id];
  if(!p){
-  p=new Pane(id);
+  p=new Pane(id,notification);
+  if(notification&&qEnvironmentVariableIsSet("WAL_NOTIFY_AUDIT"))qInfo()<<"Walkit notifier opened"<<id;
   if(fallback){
    p->setWindowFlags(Qt::Window|Qt::WindowTitleHint|Qt::WindowCloseButtonHint);
    p->setAttribute(Qt::WA_TranslucentBackground,false);
@@ -409,19 +417,30 @@ static void tick(){
  // Walkit checks its 25 ms visual clock inside tick(). Publish before
  // that check so scripts and every draw call see the same audio snapshot.
  if(meter)meter->beginTick();
+ bool hasPlayerWindow=false,playerMinimized=true;
+ for(auto p:panes)if(!p->notification){
+  hasPlayerWindow=true;
+  if(!p->isMinimized())playerMinimized=false;
+ }
+ if(live)wal_desktop_state(skin,qApp->applicationState()==Qt::ApplicationActive,
+                          hasPlayerWindow&&playerMinimized);
  pending=walkit_skin_tick(skin)||pending||panes.isEmpty();
  saveTheme();
  const int period=fps>0?(1000+fps-1)/fps:0;
  // Keep MAKI and the player clock running. Leave the last damage pending
  // until a pane returns, without scheduling a one-millisecond retry loop.
- const bool suspended=live&&!panes.isEmpty()&&std::all_of(panes.cbegin(),panes.cend(),
-    [](const Pane *p){return p->isMinimized();});
+ const bool suspended=live&&hasPlayerWindow&&playerMinimized
+    &&!wal_notification_visible(skin)
+    &&std::none_of(panes.cbegin(),panes.cend(),[](const Pane *p){return p->notification;});
  if(!suspended&&pending&&(!period||!sincePaint.isValid()||sincePaint.elapsed()>=period)){
  pending=false;
  sincePaint.start();
  seen.clear();
  paint_all(skin);
- for(auto id:panes.keys())if(!seen.contains(id))delete panes.take(id);
+ for(auto id:panes.keys())if(!seen.contains(id)){
+  if(panes[id]->notification&&qEnvironmentVariableIsSet("WAL_NOTIFY_AUDIT"))qInfo()<<"Walkit notifier closed"<<id;
+  delete panes.take(id);
+ }
  }
  // Rendering can be capped, but the clock driving MAKI is independent.
  if(live && !qEnvironmentVariableIsSet("WAL_TEST")){
@@ -569,6 +588,7 @@ public:
  // MMD3 volumebasstreble 0x1f4 and playertools 0x62 use 10 ms.
  timer->setTimerType(Qt::PreciseTimer);
  timer->start(10);
+ connect(qApp,&QGuiApplication::applicationStateChanged,this,[](Qt::ApplicationState){wake();});
  if(live)QTimer::singleShot(0,this,[]{
  if(!MediaPlayer::instance()||!SoundCore::instance()||!UiHelper::instance())qWarning()<<"Qmmp services unavailable";
  fps=qBound(0,settings().value("fps",0).toInt(),100);

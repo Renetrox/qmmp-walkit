@@ -340,7 +340,7 @@ impl SkinHost for Host {
     }
 }
 
-fn popup(menu: &walkit::host::SkinMenu) -> i32 {
+pub(crate) fn popup(menu: &walkit::host::SkinMenu) -> i32 {
     use std::ffi::{c_char, c_void, CString};
     use walkit::host::{MenuItem, SkinMenu};
     type Menu = *mut c_void;

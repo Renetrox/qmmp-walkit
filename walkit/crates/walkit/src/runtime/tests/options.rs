@@ -460,3 +460,33 @@ fn a_name_that_fits_two_settings_once_their_notes_are_left_out_works_neither() {
         ["0".to_string(), "0".to_string()]
     );
 }
+
+
+#[test]
+fn initially_hidden_notification_layout_can_show_and_hide_repeatedly() {
+    let mut rt = runtime(r#"
+        <container id="main" default_visible="1"><layout id="normal" w="200" h="100"/></container>
+        <container id="notifier" default_visible="0"><layout id="normal" w="300" h="125" desktopalpha="1"/></container>
+    "#);
+    rt.load();
+    let mut presentation = rt.presentation();
+    presentation.free_windows = true;
+    presentation.viewport = (1024, 768);
+    rt.set_presentation(&presentation);
+    let c = rt.script_container("notifier").expect("notification container");
+    let layout = rt.maki_call(c, "getlayout", &[Value::str("normal")])
+        .and_then(|value| value.as_object()).expect("notification layout");
+    let id = rt.window_of("notifier").expect("notification window id");
+
+    assert!(rt.is_notification_window(id));
+    assert!(!rt.notification_visible());
+    assert!(!rt.window_ids().contains(&id));
+    for _ in 0..2 {
+        rt.maki_call(layout, "show", &[]);
+        assert!(rt.notification_visible());
+        assert!(rt.window_ids().contains(&id));
+        rt.maki_call(layout, "hide", &[]);
+        assert!(!rt.notification_visible());
+        assert!(!rt.window_ids().contains(&id));
+    }
+}
