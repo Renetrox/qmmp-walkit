@@ -149,9 +149,12 @@ impl SkinRuntime {
                 };
                 if let Some(c) = self.objects[o].layout().and_then(|d| d.container) {
                     let id = self.containers[c].id.clone();
-                    if (self.containers[c].scale - clamped).abs() > f32::EPSILON {
-                        self.set_window_scale(&id, clamped);
-                        self.dispatch(Handle::Gui(o), "onscale", &[Value::Num(f64::from(clamped))]);
+                    let previous = self.containers[c].scale;
+                    if (previous - clamped).abs() > f32::EPSILON && self.set_window_scale(&id, clamped) {
+                        let actual = self.containers[c].scale;
+                        if (actual - previous).abs() > f32::EPSILON {
+                            self.dispatch(Handle::Gui(o), "onscale", &[Value::Num(f64::from(actual))]);
+                        }
                     }
                 }
                 Value::Null

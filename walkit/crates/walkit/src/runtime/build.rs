@@ -531,6 +531,7 @@ impl SkinRuntime {
         let c = self.containers.len();
         self.containers
             .push(crate::gui::Container::new(&id, node.attrs.clone()));
+        self.inherit_linked_window_scale(c);
         for child in &node.children {
             match child.name.as_str() {
                 "layout" => {
@@ -1302,6 +1303,7 @@ impl SkinRuntime {
                 .to_string();
         }
         self.containers.push(container);
+        self.inherit_linked_window_scale(c);
         for child in &template.children {
             match child.name.as_str() {
                 "layout" => {

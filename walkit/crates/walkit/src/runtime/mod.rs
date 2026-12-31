@@ -243,6 +243,10 @@ pub struct SkinRuntime {
     // ---- objects
     pub(crate) objects: Vec<Obj>,
     pub(crate) containers: Vec<Container>,
+    /// Optional host-selected zoom, inherited by later player containers.
+    /// Notification popups keep their script-defined scale and placement.
+    linked_window_scale: Option<f32>,
+    linked_scale_changing: bool,
     /// Windows a skin button opened, in the order they opened.
     opened: Vec<ContainerId>,
     playlist_windows: Vec<ContainerId>,
@@ -482,6 +486,8 @@ impl SkinRuntime {
             shaped: HashMap::new(),
             objects: Vec::new(),
             containers: Vec::new(),
+            linked_window_scale: None,
+            linked_scale_changing: false,
             opened: Vec::new(),
             playlist_windows: Vec::new(),
             playlist_fallback: None,

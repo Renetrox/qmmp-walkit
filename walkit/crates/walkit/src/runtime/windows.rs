@@ -277,6 +277,16 @@ impl SkinRuntime {
         let Some(c) = self.container(container) else {
             return false;
         };
+        // A skin's own SetScale/Double Size action also respects the linked
+        // host zoom once the listener has chosen it.
+        if !self.notification_container(c) {
+            if self.linked_scale_changing {
+                return false;
+            }
+            if self.linked_window_scale.is_some() {
+                return self.set_linked_window_scale(scale);
+            }
+        }
         let scale = if scale.is_finite() {
             scale.clamp(0.25, 8.0)
         } else {
@@ -289,6 +299,99 @@ impl SkinRuntime {
             rt.containers[c].scale = scale;
             rt.relayout();
         });
+        true
+    }
+
+    /// The listener's linked zoom, or None when the skin controls its own scaling.
+    pub fn linked_window_scale(&self) -> Option<f32> {
+        self.linked_window_scale
+    }
+
+    /// Apply the chosen zoom to a newly created static or dynamic player window.
+    pub(super) fn inherit_linked_window_scale(&mut self, c: ContainerId) {
+        if let Some(scale) = self.linked_window_scale {
+            if !self.notification_container(c) {
+                self.containers[c].scale = scale;
+            }
+        }
+    }
+
+    /// Set all player windows to one absolute scale, including hidden layouts
+    /// and containers created later. Preserve the native size and position of
+    /// notification popups (their MAKI scripts position them against the screen).
+    /// One docking pass preserves adjacent windows instead of resizing each
+    /// window separately. A 4096-pixel side is the desktop host's backing-store
+    /// limit; reject a larger requested zoom before changing any geometry.
+    pub fn set_linked_window_scale(&mut self, scale: f32) -> bool {
+        if !scale.is_finite() || self.linked_scale_changing {
+            return false;
+        }
+        let scale = scale.clamp(0.25, 3.0);
+        if self.linked_window_scale == Some(scale) {
+            return true;
+        }
+        let containers: Vec<_> = (0..self.containers.len())
+            .filter(|&c| !self.containers[c].closed && !self.notification_container(c))
+            .collect();
+        if containers.is_empty() {
+            return false;
+        }
+        if scale > 1.0 {
+            let mut layouts = Vec::new();
+            for &c in &containers {
+                layouts.extend_from_slice(&self.containers[c].layouts);
+            }
+            for l in layouts {
+                let (w, h) = self.layout_size(l);
+                if w as f32 * scale > 4096.0 || h as f32 * scale > 4096.0 {
+                    return false;
+                }
+            }
+        }
+        // The generic docking helper also knows about transient windows; keep
+        // open notifiers at the coordinates their scripts chose if they happen
+        // to touch a player window's edge.
+        let notification_positions: Vec<_> = if self.free.on {
+            self.opened.iter().copied()
+                .filter(|&c| self.notification_container(c))
+                .filter_map(|c| self.containers[c].current)
+                .filter_map(|l| self.objects[l].layout().map(|d| (l, d.view_x, d.view_y)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.linked_scale_changing = true;
+        self.keeping_docks(|rt| {
+            rt.linked_window_scale = Some(scale);
+            // Revisit the live containers in case a layout callback made one.
+            for c in 0..rt.containers.len() {
+                if !rt.containers[c].closed {
+                    rt.inherit_linked_window_scale(c);
+                }
+            }
+            if rt.free.on {
+                if let Some(main) = rt.main_layout() {
+                    let (vw, vh) = rt.viewport();
+                    let (w, h) = rt.screen_size(main);
+                    let d = rt.objects[main].layout().expect("a layout");
+                    let (x, y) = (d.view_x.clamp(0, (vw - w).max(0)),
+                                  d.view_y.clamp(0, (vh - h).max(0)));
+                    // Keep the main window reachable if a larger scale would
+                    // leave it outside the available desktop.
+                    rt.free_place(main, x, y);
+                }
+            }
+            rt.relayout();
+        });
+        for (l, x, y) in notification_positions {
+            if self.objects[l].layout().is_some_and(|d| {
+                d.container.is_some_and(|c| self.opened.contains(&c) && self.containers[c].current == Some(l))
+                    && (d.view_x != x || d.view_y != y)
+            }) {
+                self.free_place(l, x, y);
+            }
+        }
+        self.linked_scale_changing = false;
         true
     }
 

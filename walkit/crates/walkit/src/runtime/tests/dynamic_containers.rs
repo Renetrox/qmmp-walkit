@@ -632,3 +632,109 @@ fn a_dynamic_template_with_deferred_frame_content_precedes_generic_fallback() {
     rt.toggle_playlist();
     assert!(rt.playlist_window().is_some());
 }
+
+// Desktop zoom: drawing and mouse input use the engine's screen coordinates,
+// while MAKI and the layout keep the skin's original logical dimensions.
+#[test]
+fn linked_zoom_scales_drawing_clicks_and_docked_playlist() {
+    use crate::draw::DrawCmd;
+    use crate::player::Status;
+    let mut rt = super::runtime_with(r#"
+        <container id="main" default_visible="1">
+            <layout id="normal" w="200" h="80">
+                <rect id="fill" x="0" y="0" w="200" h="80" color="10,20,30" filled="1"/>
+                <button id="play" action="PLAY" x="30" y="10" w="20" h="15" rectrgn="1"/>
+            </layout>
+        </container>
+        <container id="pledit" default_visible="0">
+            <layout id="normal" w="200" h="100">
+                <component param="guid:pl" w="0" h="0" relatw="1" relath="1"/>
+            </layout>
+        </container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((1200, 800)));
+    rt.load();
+    assert!(rt.open_window("pledit"));
+    rt.set_free_windows(true);
+    rt.ensure_layout();
+    let main = rt.main_window().unwrap();
+    let pl = rt.playlist_window().unwrap();
+    let mr = rt.window_rect(main);
+    let pr = rt.window_rect(pl);
+    assert_eq!(pr.top, mr.bottom());
+    assert_eq!(rt.linked_window_scale(), None);
+    rt.draw_windows_owned();
+    assert!(rt.set_linked_window_scale(1.5));
+    rt.ensure_layout();
+    let r = rt.window_rect(main);
+    let p = rt.window_rect(pl);
+    assert_eq!((r.width, r.height), (300, 120));
+    assert_eq!((p.width, p.height), (300, 150));
+    assert_eq!(p.top, r.bottom(), "docked playlist follows player");
+    assert_eq!(rt.window_size(main), (200, 80), "logical layout unchanged");
+    assert_eq!(rt.window_scale("pledit"), 1.5);
+    let drawings = rt.draw_changed_windows();
+    let (_, main_drawing) = drawings.iter().find(|(id, _)| *id == main).unwrap();
+    assert!(main_drawing.cmds.iter().any(|cmd| matches!(cmd,
+        DrawCmd::Fill { rect, .. } if *rect == Rect::new(0, 0, 300, 120))));
+    rt.pointer_down_in(main, 60, 20, 1);
+    rt.pointer_up_in(main, 60, 20);
+    assert_eq!(rt.player.status(), Status::Playing, "scaled click reaches Play");
+    assert!(rt.set_linked_window_scale(1.0));
+    rt.ensure_layout();
+    assert_eq!(rt.window_rect(main).width, 200);
+    assert_eq!(rt.window_rect(pl).width, 200);
+    assert_eq!(rt.window_rect(pl).top, rt.window_rect(main).bottom());
+}
+
+#[test]
+fn linked_zoom_applies_to_late_playlist_and_dynamic_windows_but_not_notifier() {
+    let mut rt = super::runtime_with(r#"
+        <container id="main"><layout id="normal" w="200" h="80"/></container>
+        <container id="hidden" default_visible="0"><layout id="normal" w="120" h="60"/></container>
+        <container id="floating" dynamic="1"><layout id="normal" w="160" h="80"/></container>
+        <container id="notifier" dynamic="1"><layout id="normal" w="160" h="80"/></container>
+    "#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((1400, 900)));
+    rt.set_free_windows(true);
+    rt.load();
+    assert!(rt.set_linked_window_scale(1.25));
+    assert!(rt.open_window("hidden"));
+    rt.ensure_layout();
+    let hidden = rt.window_of("hidden").unwrap();
+    assert_eq!(rt.window_rect(hidden).width, 150);
+    let floating = rt.open_dynamic_window("floating", "", "Floating").unwrap();
+    assert_eq!(rt.window_rect(floating).width, 200);
+    let notify = rt.open_dynamic_window("notifier", "", "Notice").unwrap();
+    assert_eq!(rt.window_rect(notify).width, 160);
+    rt.toggle_playlist();
+    rt.ensure_layout();
+    let pl = rt.playlist_window().unwrap();
+    assert!(rt.is_playlist_fallback(pl));
+    assert_eq!(rt.window_rect(pl).width, 525);
+    assert_eq!(rt.window_rect(pl).height, 375);
+    // A skin's own SetScale changes the linked playback windows, not its popup.
+    assert!(rt.set_window_scale("main", 2.0));
+    rt.ensure_layout();
+    assert_eq!(rt.linked_window_scale(), Some(2.0));
+    assert_eq!(rt.window_rect(floating).width, 320);
+    assert_eq!(rt.window_rect(notify).width, 160);
+    assert_eq!(rt.window_rect(pl).width, 840);
+}
+
+#[test]
+fn linked_zoom_rejects_oversized_surface_without_changing_previous_scale() {
+    let mut rt = runtime(r#"
+        <container id="main"><layout id="normal" w="1500" h="200"/></container>
+    "#);
+    rt.set_view_size(Some((1920, 1080)));
+    rt.set_free_windows(true);
+    rt.load();
+    assert!(rt.set_linked_window_scale(1.5));
+    assert!(!rt.set_linked_window_scale(3.0));
+    assert!(!rt.set_linked_window_scale(f32::NAN));
+    assert_eq!(rt.linked_window_scale(), Some(1.5));
+    let main = rt.main_window().unwrap();
+    assert_eq!(rt.window_rect(main).width, 2250);
+    assert!(rt.set_linked_window_scale(1.0));
+    assert_eq!(rt.window_rect(main).width, 1500);
+}

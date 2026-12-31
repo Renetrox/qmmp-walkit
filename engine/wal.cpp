@@ -30,6 +30,8 @@ extern "C" {
 void *walkit_skin_open(const char*,size_t,const char*,const char*,size_t,const char*,size_t,const char*,char**);
 void walkit_skin_free(void*);
 void wal_select_theme(void*,const char*);
+int wal_linked_scale_percent(void*);
+bool wal_set_linked_scale_percent(void*,int);
 char *wal_changed_theme(void*);
 void walkit_string_free(char*);
 bool walkit_skin_tick(void*);
@@ -60,6 +62,7 @@ static QSettings &settings(){static QSettings prefs("Qmmp","Walkit");return pref
 static void choose();
 static void preferences();
 static void menu();
+static void toggleDoubleScale();
 static PlayListModel* list(){
  auto m=PlayListManager::instance();
  return m?m->currentPlayList():nullptr;
@@ -224,6 +227,7 @@ static void presets(){
  if(file.status()!=QSettings::NoError)QMessageBox::warning(nullptr,"Ecualizador","No se pudo guardar el ajuste.");
 }
 extern "C" int qm(int k,int v){
+ if(k==34){QTimer::singleShot(0,toggleDoubleScale);return 0;}
  if(k==33){if(live)QTimer::singleShot(0,presets);return 0;}
  if(k==32){QTimer::singleShot(0,[]{for(auto w:QApplication::topLevelWidgets())if(w->isVisible())w->showMinimized();});return 0;}
  if(k==30){QTimer::singleShot(0,qApp,&QApplication::quit);return 0;}
@@ -361,6 +365,10 @@ public:
   return;
  }
  if(live&&e->key()==Qt::Key_P&&e->modifiers()==Qt::ControlModifier){QTimer::singleShot(0,preferences);return;}
+ if(e->key()==Qt::Key_D&&e->modifiers()==Qt::ControlModifier){
+  if(!e->isAutoRepeat())QTimer::singleShot(0,toggleDoubleScale);
+  return;
+ }
  if(playlistKey(id,e))return;
  if(e->matches(QKeySequence::Open))QTimer::singleShot(0,choose);
  else if(e->key()==Qt::Key_Space)qm(qm(0,0)==2?18:19,0);
@@ -380,9 +388,12 @@ extern "C" void place(unsigned id,int x,int y,int w,int h,bool fallback,bool not
    p->setWindowFlags(Qt::Window|Qt::WindowTitleHint|Qt::WindowCloseButtonHint);
    p->setAttribute(Qt::WA_TranslucentBackground,false);
    p->setWindowTitle("Qmmp · Lista de reproducción");
-   p->setFixedSize(w,h);
   }
  }
+ const bool sizeChanged=p->size()!=QSize(w,h);
+ if(fallback && p->minimumSize()!=QSize(w,h))p->setFixedSize(w,h);
+ if(sizeChanged&&qEnvironmentVariableIsSet("WAL_SCALE_AUDIT"))
+  qInfo()<<"Walkit ventana"<<id<<QSize(w,h);
  const QRect rect(origin+QPoint(x,y),QSize(w,h));
  if(p->geometry()!=rect)p->setGeometry(rect);
  if(!p->isVisible())p->show();
@@ -398,7 +409,33 @@ extern "C" uint *surface_pixels(unsigned id,int w,int h){
 extern "C" void present(unsigned id,int x,int y,int w,int h){
  if(auto *p=panes.value(id))p->update(QRect(x,y,w,h));
 }
-static QString themeKey;
+static QString themeKey,scaleKey;
+static int savedScalePercent=0;
+static void saveScale(){
+ if(!live||!skin||scaleKey.isEmpty())return;
+ const int current=wal_linked_scale_percent(skin);
+ if(current<=0||current==savedScalePercent)return;
+ savedScalePercent=current;
+ settings().setValue(scaleKey,current);
+ // Let QSettings coalesce changes from the skin's own MAKI controls.
+}
+static void setScale(int percent){
+ if(!skin)return;
+ if(!wal_set_linked_scale_percent(skin,percent)){
+  QMessageBox::information(nullptr,"Escala de la skin",
+      "No se puede aplicar ese tamaño: una ventana superaría el límite de dibujo.");
+  return;
+ }
+ saveScale();
+ if(live)settings().sync();
+ sincePaint.invalidate();pending=true;wake();
+ if(qEnvironmentVariableIsSet("WAL_SCALE_AUDIT"))
+  qInfo()<<"Walkit escala vinculada"<<wal_linked_scale_percent(skin)<<"%";
+}
+static void toggleDoubleScale(){
+ if(!skin)return;
+ setScale(wal_linked_scale_percent(skin)==200?100:200);
+}
 static void saveTheme(){
  if(!live||!skin||themeKey.isEmpty())return;
  if(auto raw=wal_changed_theme(skin)){
@@ -425,7 +462,7 @@ static void tick(){
  if(live)wal_desktop_state(skin,qApp->applicationState()==Qt::ApplicationActive,
                           hasPlayerWindow&&playerMinimized);
  pending=walkit_skin_tick(skin)||pending||panes.isEmpty();
- saveTheme();
+ saveTheme();saveScale();
  const int period=fps>0?(1000+fps-1)/fps:0;
  // Keep MAKI and the player clock running. Leave the last damage pending
  // until a pane returns, without scheduling a one-millisecond retry loop.
@@ -519,12 +556,15 @@ static bool loadWal(QString file){
  if(shot.isEmpty())QMessageBox::warning(nullptr,"Walkit",msg);else qWarning()<<msg;
  return false;
  }
- saveTheme();
+ saveTheme();saveScale();
  // Window ids are local to a skin. A new id can require different decorations.
  qDeleteAll(panes);panes.clear();
  walkit_skin_free(skin);skin=next;playlistPane=inputPane=0;
+ scaleKey.clear();savedScalePercent=0;
  if(live){
-  themeKey="themes/"+QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+  const auto hash=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+  themeKey="themes/"+hash;
+  scaleKey="scales/"+hash;
   auto saved=settings().value(themeKey).toString();
   if(!saved.isEmpty())wal_select_theme(skin,saved.toUtf8());
  }
@@ -533,6 +573,12 @@ static bool loadWal(QString file){
  origin=area.topLeft()+QPoint(50,50);
  walkit_skin_set_view(skin,area.width()-50,area.height()-50);
  if(live){
+  const int stored=settings().value(scaleKey,0).toInt();
+  if(stored>=25&&stored<=300&&wal_set_linked_scale_percent(skin,stored)){
+   savedScalePercent=stored;
+   if(qEnvironmentVariableIsSet("WAL_SCALE_AUDIT"))
+    qInfo()<<"Walkit escala restaurada"<<stored<<"%";
+  }
   const auto copy=collectWal(file);
   if(copy.isEmpty())QMessageBox::warning(nullptr,"Colección de skins","La skin está en uso, pero no se pudo guardar una copia en la colección.");
   settings().setValue("wal",copy.isEmpty()?file:copy);
@@ -560,6 +606,16 @@ static void menu(){
  QMenu m;
  m.addAction("Abrir skin WAL…",choose);
  m.addAction("Lista de reproducción",[]{event_in(skin,0,6,0,0,0);sincePaint.invalidate();wake();});
+ if(skin){
+  auto scales=m.addMenu("Escala de la skin (ventanas vinculadas)");
+  const int current=wal_linked_scale_percent(skin);
+  for(int percent:{50,75,100,125,150,175,200,250,300}){
+   auto a=scales->addAction(QString("%1 %").arg(percent),[percent]{setScale(percent);});
+   a->setCheckable(true);a->setChecked(current==percent);
+  }
+  scales->addSeparator();
+  scales->addAction("Doble tamaño (Ctrl+D)",toggleDoubleScale);
+ }
  if(live){
  m.addAction("Ajustes del ecualizador…",[]{QTimer::singleShot(0,presets);});
  auto rates=m.addMenu("Frecuencia de dibujo");
@@ -607,7 +663,7 @@ public:
  if(file.isEmpty()||!QFileInfo::exists(file)||!loadWal(file))firstSkin();
  });
  }
- ~Session(){saveTheme();timer->stop();timer=nullptr;delete meter;meter=nullptr;qDeleteAll(panes);panes.clear();walkit_skin_free(skin);skin=nullptr;clearCover();}
+ ~Session(){saveTheme();saveScale();if(live)settings().sync();timer->stop();timer=nullptr;delete meter;meter=nullptr;qDeleteAll(panes);panes.clear();walkit_skin_free(skin);skin=nullptr;clearCover();}
 };
 class Factory:public QObject,public UiFactory{
  Q_OBJECT

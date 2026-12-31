@@ -870,6 +870,31 @@ pub unsafe extern "C" fn event_in(s: *mut WalkitSkin, id: u32, k: i32, x: i32, y
     })
 }
 
+/// The linked player zoom in integer percent, zero until the user chooses it.
+#[no_mangle]
+pub unsafe extern "C" fn wal_linked_scale_percent(s: *mut WalkitSkin) -> i32 {
+    with_skin(s, 0, |s| s.runtime.linked_window_scale()
+        .map_or(0, |scale| (scale * 100.0).round() as i32))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wal_set_linked_scale_percent(s: *mut WalkitSkin, percent: i32) -> bool {
+    if !(25..=300).contains(&percent) {
+        return false;
+    }
+    with_skin(s, false, |s| {
+        if !s.runtime.set_linked_window_scale(percent as f32 / 100.0) {
+            return false;
+        }
+        // The retained renderer normally notices the changed surface size.
+        // Invalidate cached draw lists once, also for very small windows whose
+        // rounded pixel extent might happen to be unchanged.
+        s.retained.clear();
+        s.redraw.set(true);
+        true
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn wal_select_theme(s: *mut WalkitSkin, name: *const c_char) {
     with_skin(s, (), |s| {

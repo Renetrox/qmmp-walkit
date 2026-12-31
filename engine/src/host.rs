@@ -325,6 +325,7 @@ impl SkinHost for Host {
                 unsafe { playlist_pick(rows.as_ptr(), rows.len()) };
             }
             "EQ_PRESETS" => crate::send(33, 0),
+            "DOUBLESIZE" => crate::send(34, 0),
             "MENU" if param.is_some_and(|p| p.trim().eq_ignore_ascii_case("presets")) => {
                 crate::send(33, 0)
             }
