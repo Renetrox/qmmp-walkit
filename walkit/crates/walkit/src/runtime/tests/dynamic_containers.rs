@@ -471,7 +471,7 @@ fn playlist_getcontainer_resolves_declared_pledit_before_frame_content() {
     let frame = rt.find_object(layout, "frame").unwrap();
     let group = rt.instantiate_group("pledit.content.group").unwrap();
     rt.init_into(group, frame);
-    rt.index_playlist(c);
+    assert!(rt.playlist_windows.contains(&c), "late content is indexed on attachment");
     rt.toggle_playlist();
     let id = rt.playlist_window().unwrap();
     assert_eq!(id, rt.window_id_of(layout));
@@ -501,8 +501,134 @@ fn late_native_playlist_wins_over_an_already_indexed_fallback() {
     let frame = rt.find_object(layout, "frame").unwrap();
     let group = rt.instantiate_group("content").unwrap();
     rt.init_into(group, frame);
-    rt.index_playlist(c);
+    assert!(rt.playlist_windows.contains(&c), "late content is indexed on attachment");
     rt.toggle_playlist();
     assert_eq!(rt.playlist_window(), Some(rt.window_id_of(layout)));
     assert!(!rt.window_ids().contains(&fallback));
+}
+
+#[test]
+fn missing_wasabi_frame_keeps_the_declared_playlist_window() {
+    let mut rt = super::runtime_with(r#"
+        <groupdef id="pledit.content.group">
+            <component id="tracks" param="guid:pl" w="0" h="0" relatw="1" relath="1"/>
+        </groupdef>
+        <container id="main"><layout id="normal" w="200" h="80"/></container>
+        <container id="pledit" default_visible="0"><layout id="normal" w="275" h="154">
+            <Wasabi:StandardFrame:Status w="0" h="0" relatw="1" relath="1"
+                content="pledit.content.group"/>
+        </layout></container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.set_free_windows(true);
+    rt.load();
+    rt.toggle_playlist();
+    rt.ensure_layout();
+    let id = rt.playlist_window().expect("native container with compatibility frame");
+    assert_eq!(rt.window_info(id).container, "pledit");
+    assert!(!rt.is_playlist_fallback(id));
+    let rect = rt.object_info("tracks").unwrap().rect;
+    assert_eq!((rect.width, rect.height), (267, 122));
+    assert!(rt.close_window_by_id(id));
+    rt.toggle_playlist();
+    assert_eq!(rt.playlist_window(), Some(id));
+}
+
+#[test]
+fn hidden_standard_frame_receives_content_before_fallback() {
+    let mut rt = super::runtime_with(r#"
+        <groupdef id="frame" xuitag="Wasabi:StandardFrame:Status"
+            behavior="standardframe" contentrect="10,20,-20,-30"/>
+        <groupdef id="pledit.content.group">
+            <component id="tracks" param="guid:pl" w="0" h="0" relatw="1" relath="1"/>
+        </groupdef>
+        <container id="main"><layout id="normal" w="200" h="80"/></container>
+        <container id="pledit" default_visible="0"><layout id="normal" w="300" h="180">
+            <Wasabi:StandardFrame:Status w="0" h="0" relatw="1" relath="1"
+                content="pledit.content.group"/>
+        </layout></container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.set_free_windows(true);
+    rt.load();
+    rt.toggle_playlist();
+    rt.ensure_layout();
+    let id = rt.playlist_window().expect("hidden frame content");
+    assert_eq!(rt.window_info(id).container, "pledit");
+    assert!(!rt.is_playlist_fallback(id));
+    let rect = rt.object_info("tracks").unwrap().rect;
+    assert_eq!((rect.width, rect.height), (280, 150));
+}
+
+#[test]
+fn a_skin_shared_frame_is_reused_without_a_playlist_container_or_external_base() {
+    let mut rt = super::runtime_with(r#"
+        <groupdef id="wasabi.standardframe.statusbar" xuitag="Wasabi:StandardFrame:Status"
+            behavior="standardframe" contentrect="20,38,-40,-84">
+            <button id="skin.frame.close" action="close" x="-20" relatx="1" w="20" h="20"/>
+        </groupdef>
+        <container id="main"><layout id="normal" w="200" h="80">
+            <togglebutton id="pl" action="TOGGLE" param="guid:pl" w="30" h="20"/>
+        </layout></container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.set_free_windows(true);
+    rt.load();
+    rt.pointer_down(10, 10, 1);
+    rt.pointer_up(10, 10);
+    rt.ensure_layout();
+    let id = rt.playlist_window().expect("shared-frame playlist");
+    assert_eq!(rt.window_info(id).container, "walkit.themed.playlist");
+    assert!(!rt.is_playlist_fallback(id));
+    assert!(rt.object_info("skin.frame.close").is_some());
+    let rect = rt.object_info("list").unwrap().rect;
+    assert_eq!((rect.width, rect.height), (380, 216));
+    rt.toggle_playlist();
+    assert!(rt.playlist_window().is_none());
+    rt.toggle_playlist();
+    assert_eq!(rt.playlist_window(), Some(id));
+    assert_eq!(rt.containers.iter().filter(|c| c.id == "walkit.themed.playlist").count(), 1);
+}
+
+#[test]
+fn legacy_playlist_colors_override_generic_list_colors() {
+    let mut rt = runtime(r#"
+        <elements>
+            <color id="studio.list.text" value="0,248,248"/>
+            <color id="pledit.text" value="0,128,255"/>
+            <color id="pledit.text.current" value="248,248,248"/>
+            <color id="studio.list.item.selected.fg" value="255,255,255"/>
+            <color id="studio.list.item.selected" value="0,0,64"/>
+        </elements>
+        <container id="main"><layout id="normal" w="200" h="80"/></container>"#);
+    rt.load();
+    use crate::draw::Rgb;
+    assert_eq!(rt.playlist_row_colors(),
+        (Rgb(0x0080FF), Some(Rgb(0xF8F8F8)), Rgb(0xFFFFFF), Rgb(0x000040)));
+}
+
+#[test]
+fn a_dynamic_template_with_deferred_frame_content_precedes_generic_fallback() {
+    let mut rt = super::runtime_with(r#"
+        <groupdef id="frame" xuitag="Wasabi:StandardFrame:Status"
+            behavior="standardframe" contentrect="5,20,-10,-28"/>
+        <groupdef id="component.content.group">
+            <WindowHolder id="tracks" hold="@all@" w="0" h="0" relatw="1" relath="1"/>
+        </groupdef>
+        <container id="main"><layout id="normal" w="200" h="80"/></container>
+        <container id="resizable_status" dynamic="1" hold="@all@" default_visible="0">
+            <layout id="normal" w="300" h="180">
+                <Wasabi:StandardFrame:Status w="0" h="0" relatw="1" relath="1"
+                    content="component.content.group"/>
+            </layout>
+        </container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.set_free_windows(true);
+    rt.load();
+    rt.toggle_playlist();
+    rt.ensure_layout();
+    let id = rt.playlist_window().expect("template's late-bound holder");
+    assert_eq!(rt.window_info(id).container, "resizable_status");
+    assert!(!rt.is_playlist_fallback(id));
+    assert!(rt.playlist_fallback.is_none());
+    assert!(rt.close_window_by_id(id));
+    rt.toggle_playlist();
+    assert!(rt.playlist_window().is_some());
 }

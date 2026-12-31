@@ -672,6 +672,20 @@ impl SkinRuntime {
         }
     }
 
+    /// Old WALs use playlist-specific text colors and the old list selection
+    /// suffixes. The normal Wasabi/studio aliases do not cover those suffixes.
+    pub(super) fn playlist_row_colors(&mut self) -> (Rgb, Option<Rgb>, Rgb, Rgb) {
+        let text = self.color("pledit.text").or_else(|| self.color("wasabi.list.text"))
+            .unwrap_or(Rgb(0xFFFFFF));
+        let current = self.color("pledit.text.current")
+            .or_else(|| self.color("wasabi.list.text.current"));
+        let selected = self.color("wasabi.list.text.selected")
+            .or_else(|| self.color("wasabi.list.item.selected.fg")).unwrap_or(text);
+        let selected_background = self.color("wasabi.list.text.selected.background")
+            .or_else(|| self.color("wasabi.list.item.selected")).unwrap_or(Rgb(0x6788C9));
+        (text, current, selected, selected_background)
+    }
+
     /// The list's drawing: rows in the skin's list colors, the current entry in its color, a
     /// narrow scrollbar at the right edge.
     pub(crate) fn draw_playlist(&mut self, o: ObjId, out: &mut Vec<DrawCmd>) {
@@ -695,14 +709,7 @@ impl SkinRuntime {
         };
         let border = bar.border;
         let back = self.pl_background();
-        let text = self.color("wasabi.list.text").unwrap_or(Rgb(0xFFFFFF));
-        // without a current color the current entry is white at half strength, whatever the
-        // text color: 7f7f7f on a Winamp3 skin's black, d1ad7f on MMD3's orange (a45d01)
-        let current = self.color("wasabi.list.text.current");
-        let sel_text = self.color("wasabi.list.text.selected").unwrap_or(text);
-        let sel_back = self
-            .color("wasabi.list.text.selected.background")
-            .unwrap_or(Rgb(0x6788C9));
+        let (text, current, sel_text, sel_back) = self.playlist_row_colors();
         let list = self.pl_list_rect(o);
         out.push(DrawCmd::Fill {
             rect,

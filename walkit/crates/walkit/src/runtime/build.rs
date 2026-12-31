@@ -703,14 +703,27 @@ impl SkinRuntime {
         // defines them: a framed button inside a group, and so on
         if name.starts_with("wasabi:") {
             // Older WALs override the two Wasabi frame groups without declaring xuitag.
-            let legacy = match &name[..] {
-                "wasabi:standardframe:status" => Some("wasabi.standardframe.statusbar"),
-                "wasabi:standardframe:nostatus" => Some("wasabi.standardframe.nostatusbar"),
-                _ => None,
-            };
-            if let Some(def_id) = self.xui_tags.get(name).cloned().or_else(||
-                legacy.filter(|id| self.group_defs.contains_key(*id)).map(str::to_owned)) {
-                self.build_xui(node, parent, &def_id);
+            let standard = Self::is_standard_frame(name);
+            let def_id = self.xui_tags.get(name).cloned()
+                .or_else(|| self.standard_frame_definition(name));
+            // Recover only explicit playlist content here; other Wasabi components still
+            // use their existing definitions/scripts and their usual host bridges.
+            let playlist_content = standard && node.get("content").is_some_and(|id|
+                self.group_defs.get(&id.to_lowercase())
+                    .is_some_and(|def| Self::template_has_playlist(def)));
+            if let Some(def_id) = def_id {
+                let g = self.build_xui(node, parent, &def_id);
+                if playlist_content && self.objects[g].group.as_ref().is_some_and(|group|
+                    group.behavior.is_none() && group.system_objects.is_empty()) {
+                    let area = self.standard_frame_area(&def_id).unwrap_or([4, 24, -8, -28]);
+                    if let Some(content) = node.get("content") {
+                        self.attach_playlist_frame_content(g, content, area);
+                    }
+                }
+                return;
+            }
+            if playlist_content {
+                self.build_playlist_compat_frame(node, parent);
                 return;
             }
         }
@@ -835,6 +848,92 @@ impl SkinRuntime {
         let o = self.new_object(name, kind);
         self.set_params(o, &node.attrs);
         self.add_child(parent, o);
+    }
+
+    pub(super) fn is_standard_frame(tag: &str) -> bool {
+        matches!(tag, "wasabi:standardframe:status" | "wasabi:standardframe:nostatus")
+    }
+
+    pub(super) fn standard_frame_definition(&self, tag: &str) -> Option<String> {
+        let legacy = match tag {
+            "wasabi:standardframe:status" => "wasabi.standardframe.statusbar",
+            "wasabi:standardframe:nostatus" => "wasabi.standardframe.nostatusbar",
+            _ => return None,
+        };
+        self.xui_tags.get(tag).filter(|id| self.group_defs.contains_key(*id)).cloned()
+            .or_else(|| self.group_defs.contains_key(legacy).then(|| legacy.to_string()))
+    }
+
+    /// Content geometry declared by the skin's own frame, not a per-skin guess.
+    pub(super) fn standard_frame_area(&self, id: &str) -> Option<[i32; 4]> {
+        let def = self.group_defs.get(&id.to_lowercase())?;
+        let raw = def.get("contentrect").or_else(|| {
+            def.children.iter().find(|n| n.name == "script"
+                && n.get("file").is_some_and(|f| f.to_ascii_lowercase().ends_with("standardframe.maki")))
+                .and_then(|n| n.get("param"))
+        })?;
+        let values: Vec<i32> = raw.split(',').take(4)
+            .map(|v| v.trim().parse::<i32>()).collect::<Result<_, _>>().ok()?;
+        let area: [i32; 4] = values.try_into().ok()?;
+        (area[0] >= 0 && area[1] >= 0 && area[2] <= 0 && area[3] <= 0
+            && area.iter().all(|v| (-512..=512).contains(v))).then_some(area)
+    }
+
+    fn attach_playlist_frame_content(&mut self, g: ObjId, id: &str, area: [i32; 4]) {
+        if self.playlist_content(g) { return; }
+        if let Some(content) = self.instantiate_group(id) {
+            for (key, value) in ["x", "y", "w", "h"].into_iter().zip(area) {
+                self.set_param(content, key, &value.to_string());
+            }
+            self.set_param(content, "relatw", "1");
+            self.set_param(content, "relath", "1");
+            self.add_child(g, content);
+        }
+    }
+
+    /// Missing shared Wasabi frame: keep the WAL's container, layout and content.
+    /// Draw a small generic, skin-colored frame using available skin resources;
+    /// this does not pretend to reconstruct the absent original frame or shade.
+    fn build_playlist_compat_frame(&mut self, node: &Rc<XmlNode>, parent: ObjId) {
+        let g = self.new_object(&node.name, Kind::Group);
+        let gui: Vec<_> = node.attrs.iter()
+            .filter(|(k, _)| GUI_ATTRS.contains(&k.as_str())).cloned().collect();
+        self.set_params(g, &gui);
+        self.add_child(parent, g);
+        let has_texture = self.bitmap("studio.basetexture").is_some();
+        let has_close = self.bitmap("wasabi.button.close").is_some();
+        let background = if self.color("wasabi.window.background").is_some() {
+            "wasabi.window.background"
+        } else { "48,48,48" };
+        let texture = if has_texture {
+            r#"<layer image="studio.BaseTexture" w="0" h="0" relatw="1" relath="1" ghost="1"/>"#
+        } else { "" };
+        let close = if has_close {
+            r#"<button id="close" action="close" x="-23" y="3" relatx="1" w="20" h="18"
+                rectrgn="1" image="wasabi.button.close" downimage="wasabi.button.close.pressed"/>"#
+        } else {
+            r#"<button id="close" action="close" x="-23" y="3" relatx="1" w="20" h="18" rectrgn="1"/>
+                <text text="X" x="-23" y="3" relatx="1" w="20" h="18" ghost="1"
+                color="255,255,255" align="center" valign="center"/>"#
+        };
+        let markup = format!(r#"<rect w="0" h="0" relatw="1" relath="1" filled="1"
+                color="{background}" ghost="1"/>
+            {texture}
+            <rect x="0" y="0" w="0" h="23" relatw="1" filled="1" color="48,48,48" ghost="1"/>
+            <button id="title.drag" move="1" x="0" y="0" w="-26" h="23" relatw="1" rectrgn="1"/>
+            <text id="titlebar" text="Playlist Editor" x="8" y="0" w="-36" h="23"
+                relatw="1" ghost="1" color="255,255,255" valign="center"/>
+            {close}
+            <button id="resize" x="-7" y="-7" w="7" h="7" relatx="1" relaty="1"
+                rectrgn="1" resize="bottomright"/>"#);
+        let mut meta = Vec::new();
+        for child in xml::parse(&markup) {
+            self.build_child(&child, g, &mut meta);
+        }
+        if let Some(content) = node.get("content") {
+            self.attach_playlist_frame_content(g, content, [4, 24, -8, -32]);
+        }
+        self.host.log("playlist: missing Wasabi frame; using the WAL's declared content");
     }
 
     /// A xui element with the group its `content` attribute names inside it, when no script of

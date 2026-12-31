@@ -95,6 +95,22 @@ impl SkinRuntime {
     /// Puts an object into `group`, as a script does with `obj.init(group)`.
     pub(crate) fn init_into(&mut self, o: ObjId, group: ObjId) {
         self.add_child(group, o);
+        // Scripts can attach a playlist long after the initial XML index.
+        // Inspect only the newly attached subtree, and only index its container.
+        if let Some(l) = self.layout_object(group) {
+            if let Some(c) = self.objects[l].layout().and_then(|d| d.container) {
+                if !self.containers[c].closed && self.containers[c].layouts.contains(&l)
+                    && !self.playlist_windows.contains(&c)
+                {
+                    if self.named_playlist_container(c) {
+                        self.bind_all_holders(o, super::PLAYLIST_GUID);
+                    }
+                    if self.playlist_content(o) {
+                        self.index_playlist(c);
+                    }
+                }
+            }
+        }
         self.relayout();
     }
 
