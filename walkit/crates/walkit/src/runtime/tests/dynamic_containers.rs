@@ -436,3 +436,73 @@ fn playlist_dynamic_rebind_and_fallback() {
     assert_eq!(rt.playlist_window(), Some(id));
 }
 
+
+/// Millennial-style PLEdit: its standard frame creates the content group in MAKI,
+/// after another script's onScriptLoaded has already called GetContainer("PLEdit").
+#[test]
+fn playlist_getcontainer_resolves_declared_pledit_before_frame_content() {
+    let mut rt = super::runtime_with(r#"
+        <groupdef id="pledit.content.group">
+          <WindowHolder id="holder" hold="guid:pl" x="0" y="5" w="2"
+                        relatw="1" h="-10" relath="1"/>
+        </groupdef>
+        <container id="main"><layout id="normal" w="275" h="116"/></container>
+        <container id="PLEdit" default_visible="1">
+          <layout id="normalpl" w="275" h="116">
+            <group id="frame" w="275" h="116"/>
+          </layout>
+          <layout id="shadepl" w="275" h="14"/>
+        </container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.load();
+    let c = rt.container("pledit").unwrap();
+    let layout = rt.containers[c].current.unwrap();
+    rt.systems.push(crate::maki::SystemObject {
+        group: None, param: String::new(), script_id: "early".into(), started: true,
+    });
+    let sys = Handle::System(rt.systems.len() - 1);
+    // No PlaylistView has been attached yet.
+    assert!(!rt.playlist_windows.contains(&c));
+    assert_eq!(rt.maki_call(sys, "getcontainer", &[Value::str("PLEdit")])
+        .unwrap().as_object(), Some(Handle::Container(c)));
+    assert!(rt.playlist_fallback.is_none());
+
+    // Simulate the standard frame's later newGroup/init call and startup indexing.
+    let frame = rt.find_object(layout, "frame").unwrap();
+    let group = rt.instantiate_group("pledit.content.group").unwrap();
+    rt.init_into(group, frame);
+    rt.index_playlist(c);
+    rt.toggle_playlist();
+    let id = rt.playlist_window().unwrap();
+    assert_eq!(id, rt.window_id_of(layout));
+    assert!(!rt.is_playlist_fallback(id));
+    rt.toggle_playlist();
+    assert!(rt.playlist_window().is_none());
+    rt.toggle_playlist();
+    assert_eq!(rt.playlist_window(), Some(id));
+}
+
+#[test]
+fn late_native_playlist_wins_over_an_already_indexed_fallback() {
+    let mut rt = super::runtime_with(r#"
+        <groupdef id="content"><WindowHolder hold="guid:pl" w="200" h="90"/></groupdef>
+        <container id="main"><layout id="normal" w="275" h="60"/></container>
+        <container id="pledit" default_visible="0"><layout id="normalpl" w="275" h="116">
+            <group id="frame" w="275" h="116"/>
+        </layout></container>"#, SkinSetup { host_actions: true, ..SkinSetup::default() });
+    rt.set_view_size(Some((800, 600)));
+    rt.load();
+    rt.toggle_playlist();
+    let fallback = rt.playlist_window().unwrap();
+    assert!(rt.is_playlist_fallback(fallback));
+
+    let c = rt.container("pledit").unwrap();
+    let layout = rt.containers[c].current.unwrap();
+    let frame = rt.find_object(layout, "frame").unwrap();
+    let group = rt.instantiate_group("content").unwrap();
+    rt.init_into(group, frame);
+    rt.index_playlist(c);
+    rt.toggle_playlist();
+    assert_eq!(rt.playlist_window(), Some(rt.window_id_of(layout)));
+    assert!(!rt.window_ids().contains(&fallback));
+}

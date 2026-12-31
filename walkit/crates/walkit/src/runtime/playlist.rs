@@ -39,7 +39,9 @@ impl SkinRuntime {
             if (named || self.containers[c].dynamic) && !self.containers[c].current.is_some_and(|o| self.playlist_content(o)) {
                 self.containers[c].current = Some(l);
             }
-            self.playlist_windows.push(c);
+            if !self.playlist_windows.contains(&c) {
+                self.playlist_windows.push(c);
+            }
         }
     }
 
@@ -47,17 +49,29 @@ impl SkinRuntime {
         if self.classic_skin { return self.container("pledit"); }
         if self.playlist_windows.is_empty() { return None; }
         let main = self.main_container();
-        let mut first = None;
-        for &c in &self.playlist_windows {
-            if Some(c) == main || self.containers[c].closed { continue; }
-            if self.opened.contains(&c) { return Some(c); }
-            first.get_or_insert(c);
-        }
-        first
+        // The built-in fallback is last, even if it was indexed first during
+        // MAKI startup before a Wasabi frame had attached its real content.
+        // Keep an already open native window; otherwise prefer a static skin
+        // playlist to a generic dynamic wrapper.
+        let priority = |c: ContainerId| (
+            Some(c) == self.playlist_fallback,
+            !self.opened.contains(&c),
+            self.containers[c].dynamic,
+        );
+        self.playlist_windows.iter().copied()
+            .filter(|&c| Some(c) != main && !self.containers[c].closed)
+            .min_by_key(|&c| priority(c))
     }
 
     pub(super) fn ensure_playlist(&mut self) -> Option<ContainerId> {
-        if let Some(c) = self.playlist_target() { return Some(c); }
+        if let Some(c) = self.playlist_target() {
+            // If a late native playlist superseded a previously opened fallback,
+            // do not leave two playlist windows on screen.
+            if let Some(fallback) = self.playlist_fallback.filter(|&fallback| fallback != c) {
+                self.close_container(fallback);
+            }
+            return Some(c);
+        }
         if self.building_playlist || self.main_container().is_none() { return None; }
         self.building_playlist = true;
         if let Some(t) = self.find_dynamic_template_for_component(PLAYLIST_GUID) {

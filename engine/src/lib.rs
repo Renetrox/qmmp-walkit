@@ -786,8 +786,17 @@ pub unsafe extern "C" fn paint_all(s: *mut WalkitSkin) {
         for id in ids {
             let r = s.runtime.window_rect(id);
             if (1..=4096).contains(&r.width) && (1..=4096).contains(&r.height) {
+                let fallback = s.runtime.is_playlist_fallback(id);
+                if std::env::var_os("WAL_PLAYLIST_AUDIT").is_some()
+                    && s.runtime.playlist_window() == Some(id)
+                    && !s.retained.contains_key(&id)
+                {
+                    let info = s.runtime.window_info(id);
+                    eprintln!("Walkit playlist container={} layout={} fallback={}",
+                        info.container, info.layout, fallback);
+                }
                 place(id.0, r.left, r.top, r.width, r.height,
-                    s.runtime.is_playlist_fallback(id), s.runtime.is_notification_window(id));
+                    fallback, s.runtime.is_notification_window(id));
             } else {
                 s.retained.remove(&id);
             }

@@ -69,7 +69,12 @@ impl SkinRuntime {
             "getcontainer" => Value::of(
                 {
                     let name = arg(args, 0).as_string();
-                    if Self::playlist_id(&name) { self.ensure_playlist() } else { self.container(&name) }
+                    // GetContainer is a lookup first. A skin's PLEdit may not have
+                    // instantiated its Wasabi content group yet (e.g. onScriptLoaded).
+                    // Returning a generated playlist here would bind MAKI to the wrong layout.
+                    self.container(&name).or_else(|| {
+                        if Self::playlist_id(&name) { self.ensure_playlist() } else { None }
+                    })
                 }
                     .map(Handle::Container),
             ),
